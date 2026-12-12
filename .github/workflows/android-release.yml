@@ -102,7 +102,13 @@ jobs:
           nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=2 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           echo "gradle exit: $status"
           if [ "$status" -ne 0 ]; then
-            ERRORS=$(grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16 | tr '\n' '|' | tr -d '\r' || true)
+            ERRORS=$(
+              {
+                grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16
+                echo '~~~~ log tail ~~~~'
+                tail -45 "$RUNNER_TEMP/gradle.log"
+              } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
+            )
             if [ -z "$ERRORS" ]; then
               ERRORS=$(tail -20 "$RUNNER_TEMP/gradle.log" | tr '\n' '|' | tr -d '\r' || true)
             fi
