@@ -80,48 +80,59 @@ jobs:
           ./gradlew assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
-            {
-              echo "### Gradle assembleRelease failed"
-              echo '```'
-              grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -40
-              echo '--- last 40 lines ---'
-              tail -40 "$RUNNER_TEMP/gradle.log"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY" || true
             ERRORS=$(grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16 | tr '\n' '|' | tr -d '\r' || true)
             if [ -z "$ERRORS" ]; then
               ERRORS=$(tail -20 "$RUNNER_TEMP/gradle.log" | tr '\n' '|' | tr -d '\r' || true)
             fi
             echo "::error title=Gradle build failed::${ERRORS}"
-            if [ "${{ github.event_name }}" = "pull_request" ]; then
-              {
-                echo "<details><summary>Gradle assembleRelease failure (attempt log)</summary>"
-                echo
-                echo '```'
-                grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -40
-                echo '--- last 80 lines ---'
-                tail -80 "$RUNNER_TEMP/gradle.log"
-                echo '```'
-                echo '</details>'
-              } > "$RUNNER_TEMP/err.md" || true
-              jq -n --rawfile body "$RUNNER_TEMP/err.md" '{body:$body}' > "$RUNNER_TEMP/err.json" || true
-              curl -sS -X POST \
-                -H "Authorization: Bearer ${{ github.token }}" \
-                -H "Accept: application/vnd.github+json" \
-                "https://api.github.com/repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
-                -d @"$RUNNER_TEMP/err.json" > "$RUNNER_TEMP/err-resp.json" || true
-              echo "comment response: $(head -c 300 "$RUNNER_TEMP/err-resp.json" 2>/dev/null)" >> "$GITHUB_STEP_SUMMARY" || true
+            exit "$status"
+          fi
+
+      - name: Collect build failure diagnostics
+        if: failure()
+        env:
+          GH_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          LOG="$RUNNER_TEMP/gradle.log"
+          {
+            echo "### Build diagnostics"
+            echo '```'
+            if [ -f "$LOG" ]; then
+              grep -A12 "FAILURE:" "$LOG" | head -40
+              echo '--- last 80 lines ---'
+              tail -80 "$LOG"
+            else
+              echo "gradle.log not found (step killed before tee?)"
             fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f "$LOG" ] && [ -n "$GH_PR_NUMBER" ]; then
+            {
+              echo "<details><summary>Gradle assembleRelease failure log</summary>"
+              echo
+              echo '```'
+              tail -120 "$LOG"
+              echo '```'
+              echo '</details>'
+            } > "$RUNNER_TEMP/err.md" || true
+            jq -n --rawfile body "$RUNNER_TEMP/err.md" '{body:$body}' > "$RUNNER_TEMP/err.json" || true
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${{ github.token }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/issues/$GH_PR_NUMBER/comments" \
+              -d @"$RUNNER_TEMP/err.json" || true
+          fi
+          if [ -f "$LOG" ]; then
+            cp "$LOG" "$GITHUB_WORKSPACE/gradle-ci-failure.log" || true
             cd "$GITHUB_WORKSPACE" || true
-            cp "$RUNNER_TEMP/gradle.log" ./gradle-ci-failure.log 2>/dev/null || true
             git config user.name "bt-player-ci" || true
             git config user.email "ci@btplayer.local" || true
             git checkout -B ci-debug-log 2>/dev/null || true
             git add -f gradle-ci-failure.log 2>/dev/null || true
             git commit -m "ci failure log for $GITHUB_SHA" 2>/dev/null || true
             git push origin ci-debug-log --force 2>/dev/null || true
-            exit "$status"
           fi
+          echo "diagnostics collection done"
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
