@@ -73,12 +73,34 @@ jobs:
           EOF
           fi
 
+      - name: Tune Gradle for hosted runner
+        run: |
+          cd android
+          touch gradle.properties
+          set_prop() {
+            KEY="$1"; VAL="$2"
+            if grep -q "^$KEY=" gradle.properties; then
+              sed -i "s|^$KEY=.*|$KEY=$VAL|" gradle.properties
+            else
+              echo "$KEY=$VAL" >> gradle.properties
+            fi
+          }
+          set_prop org.gradle.jvmargs "-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          set_prop org.gradle.workers.max 2
+          set_prop org.gradle.parallel false
+          set_prop kotlin.compiler.execution.strategy in-process
+          echo "--- gradle.properties ---"
+          cat gradle.properties
+
       - name: Build release APK
         working-directory: android
+        timeout-minutes: 40
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: |
           status=0
-          ./gradlew assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
-          status=${PIPESTATUS[0]}
+          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=2 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
+          echo "gradle exit: $status"
           if [ "$status" -ne 0 ]; then
             ERRORS=$(grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16 | tr '\n' '|' | tr -d '\r' || true)
             if [ -z "$ERRORS" ]; then
@@ -87,6 +109,7 @@ jobs:
             echo "::error title=Gradle build failed::${ERRORS}"
             exit "$status"
           fi
+          echo "assembleRelease OK"
 
       - name: Collect build failure diagnostics
         if: failure()
