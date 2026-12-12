@@ -112,6 +112,14 @@ jobs:
                 -d @"$RUNNER_TEMP/err.json" > "$RUNNER_TEMP/err-resp.json" || true
               echo "comment response: $(head -c 300 "$RUNNER_TEMP/err-resp.json" 2>/dev/null)" >> "$GITHUB_STEP_SUMMARY" || true
             fi
+            cd "$GITHUB_WORKSPACE" || true
+            cp "$RUNNER_TEMP/gradle.log" ./gradle-ci-failure.log 2>/dev/null || true
+            git config user.name "bt-player-ci" || true
+            git config user.email "ci@btplayer.local" || true
+            git checkout -B ci-debug-log 2>/dev/null || true
+            git add -f gradle-ci-failure.log 2>/dev/null || true
+            git commit -m "ci failure log for $GITHUB_SHA" 2>/dev/null || true
+            git push origin ci-debug-log --force 2>/dev/null || true
             exit "$status"
           fi
 
