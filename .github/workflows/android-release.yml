@@ -93,6 +93,22 @@ jobs:
               ERRORS=$(tail -20 "$RUNNER_TEMP/gradle.log" | tr '\n' '|' | tr -d '\r' || true)
             fi
             echo "::error title=Gradle build failed::${ERRORS}"
+            if [ "${{ github.event_name }}" = "pull_request" ]; then
+              {
+                echo "<details><summary>Gradle assembleRelease failure (attempt log)</summary>"
+                echo
+                echo '```'
+                grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -40
+                echo '--- last 80 lines ---'
+                tail -80 "$RUNNER_TEMP/gradle.log"
+                echo '```'
+                echo '</details>'
+              } > "$RUNNER_TEMP/err.md" || true
+              gh api -X POST \
+                "repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments" \
+                -F "body=@$RUNNER_TEMP/err.md" \
+                -H "Authorization: Bearer ${{ github.token }}" || true
+            fi
             exit "$status"
           fi
 
