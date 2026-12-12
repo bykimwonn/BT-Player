@@ -83,11 +83,18 @@ jobs:
             {
               echo "### Gradle assembleRelease failed"
               echo '```'
-              grep -E "^e: |error: |FAILURE:|What went wrong|Execution failed for task|Caused by:|Could not " "$RUNNER_TEMP/gradle.log" | head -80
+              grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -40
+              echo '--- execution errors ---'
+              grep -B1 -A8 "Execution failed for task\|Could not\|error" "$RUNNER_TEMP/gradle.log" | head -60
+              echo '--- last 30 lines ---'
+              tail -30 "$RUNNER_TEMP/gradle.log"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            ERRORS=$(grep -E "^e: |error: |What went wrong" "$RUNNER_TEMP/gradle.log" | head -25 | tr '\n' ';' | tr -d '\r')
-            echo "::error title=Gradle build failed::${ERRORS:-See step summary for details}"
+            ERRORS=$(grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16 | tr '\n' '|' | tr -d '\r')
+            if [ -z "$ERRORS" ]; then
+              ERRORS=$(tail -20 "$RUNNER_TEMP/gradle.log" | tr '\n' '|' | tr -d '\r')
+            fi
+            echo "::error title=Gradle build failed::${ERRORS}"
             exit "$status"
           fi
 
