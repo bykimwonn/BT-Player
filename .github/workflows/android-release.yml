@@ -75,7 +75,21 @@ jobs:
 
       - name: Build release APK
         working-directory: android
-        run: ./gradlew assembleRelease
+        run: |
+          set -o pipefail
+          status=0
+          ./gradlew assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log" || status=$?
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### Gradle assembleRelease failed"
+              echo '```'
+              grep -E "^e: |error: |FAILURE:|What went wrong|Execution failed for task|Caused by:|Could not " "$RUNNER_TEMP/gradle.log" | head -80
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            ERRORS=$(grep -E "^e: |error: |What went wrong" "$RUNNER_TEMP/gradle.log" | head -25 | tr '\n' ';' | tr -d '\r')
+            echo "::error title=Gradle build failed::${ERRORS:-See step summary for details}"
+            exit "$status"
+          fi
 
       - name: Upload release APK
         uses: actions/upload-artifact@v4
