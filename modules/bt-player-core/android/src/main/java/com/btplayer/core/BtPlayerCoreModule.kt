@@ -3,6 +3,8 @@ package com.btplayer.core
 import android.Manifest
 import android.content.ComponentName
 import android.util.Log
+import java.net.HttpURLConnection
+import java.net.URL
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
@@ -320,6 +322,43 @@ class BtPlayerCoreModule : Module() {
       cm.flush()
     } catch (t: Throwable) {
       Log.w("BtPlayerCore", "webSessionClear failed", t)
+    }
+  }
+
+  /**
+   * Cookie-attached HTTP GET: forwards the active WebView session cookies so
+   * playlist syncs run *as the signed-in user* (RN fetch never sees them).
+   * Returns the body, or "" on any failure — never throws.
+   */
+  AsyncFunction("webFetch") { url: String ->
+    var conn: HttpURLConnection? = null
+    try {
+      val cm = android.webkit.CookieManager.getInstance()
+      val cookie = cm.getCookie(url)
+      conn = URL(url).openConnection() as HttpURLConnection
+      conn.instanceFollowRedirects = true
+      conn.connectTimeout = 15_000
+      conn.readTimeout = 15_000
+      conn.setRequestProperty(
+        "User-Agent",
+        "Mozilla/5.0 (Linux; Android 14; Redmi 14C Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+      )
+      conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+      if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
+      val code = conn.responseCode
+      if (code in 200..299) {
+        conn.inputStream.bufferedReader().use { it.readText() }
+      } else {
+        ""
+      }
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webFetch failed: $url", t)
+      ""
+    } finally {
+      try {
+        conn?.disconnect()
+      } catch (_: Throwable) {
+      }
     }
   }
 

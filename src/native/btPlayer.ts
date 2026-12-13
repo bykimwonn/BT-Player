@@ -101,6 +101,7 @@ export const btPlayer = {
   webSessionFlush: (): Promise<void> => BtPlayerCore.webSessionFlush(),
   webSessionClear: (service: string): Promise<void> => BtPlayerCore.webSessionClear(service),
   webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
+  webFetch: (url: string): Promise<string> => BtPlayerCore.webFetch(url),
 
   // — rolling offline pool (Module 3) —
   poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),

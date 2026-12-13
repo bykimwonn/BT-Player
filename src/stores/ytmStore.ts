@@ -15,6 +15,7 @@ export type YtmPlaylist = {
   id: string;
   title: string;
   url: string;
+  coverUrl?: string;
   entries: YtmEntry[];
   syncedAt: number;
 };
@@ -22,7 +23,7 @@ export type YtmPlaylist = {
 type YtmState = {
   playlists: YtmPlaylist[];
   savePlaylist: (p: YtmPlaylist) => void;
-  updateEntries: (id: string, entries: YtmEntry[]) => void;
+  updateEntries: (id: string, entries: YtmEntry[], coverUrl?: string) => void;
   removePlaylist: (id: string) => void;
 };
 
@@ -38,10 +39,12 @@ export const useYtm = create<YtmState>()(
         const existing = get().playlists.filter((x) => x.id !== p.id);
         set({ playlists: [p, ...existing].slice(0, 60) });
       },
-      updateEntries: (id, entries) =>
+      updateEntries: (id, entries, coverUrl) =>
         set({
           playlists: get().playlists.map((x) =>
-            x.id === id ? { ...x, entries, syncedAt: Date.now() } : x
+            x.id === id
+              ? { ...x, entries, coverUrl: coverUrl ?? x.coverUrl, syncedAt: Date.now() }
+              : x
           ),
         }),
       removePlaylist: (id) => set({ playlists: get().playlists.filter((x) => x.id !== id) }),

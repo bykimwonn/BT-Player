@@ -58,7 +58,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   const [ytmBusy, setYtmBusy] = useState(false);
   const [ytmError, setYtmError] = useState<string | null>(null);
   const [ytmResult, setYtmResult] = useState<{ queue: QueueItem[]; local: number; online: number; missing: number } | null>(null);
-  const [ytmPending, setYtmPending] = useState<{ id: string; url: string; title: string; entries: YtmEntry[] } | null>(null);
+  const [ytmPending, setYtmPending] = useState<{ id: string; url: string; title: string; coverUrl: string; entries: YtmEntry[] } | null>(null);
   const playlists = useYtm((s) => s.playlists);
   const savePlaylist = useYtm((s) => s.savePlaylist);
   const updateEntries = useYtm((s) => s.updateEntries);
@@ -342,6 +342,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
                 id: ytmPending.id,
                 title: ytmPending.title,
                 url: ytmPending.url,
+                coverUrl: ytmPending.coverUrl || undefined,
                 entries: ytmPending.entries,
                 syncedAt: Date.now(),
               });
@@ -365,7 +366,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
       if (!listId) throw new Error('PASTE A music.youtube.com PLAYLIST LINK');
       const pl = await fetchPlaylist(listId);
       if (pl.entries.length === 0) throw new Error('PLAYLIST UNAVAILABLE (CONSENT WALL OR EMPTY)');
-      setYtmPending({ id: listId, url: ytmUrl, title: pl.title, entries: pl.entries });
+      setYtmPending({ id: listId, url: ytmUrl, title: pl.title, coverUrl: pl.coverUrl, entries: pl.entries });
       const res = await buildHybridQueue(pl.entries, tracks, useSettings.getState().streamResolverUrl);
       setYtmResult(res);
     } catch (e) {
@@ -400,8 +401,8 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
     try {
       const fresh = await fetchPlaylist(pl.id);
       if (fresh.entries.length === 0) throw new Error('SYNC FAILED (CONSENT WALL OR EMPTY)');
-      updateEntries(pl.id, fresh.entries);
-      setYtmPending({ id: pl.id, url: pl.url, title: fresh.title || pl.title, entries: fresh.entries });
+      updateEntries(pl.id, fresh.entries, fresh.coverUrl);
+      setYtmPending({ id: pl.id, url: pl.url, title: fresh.title || pl.title, coverUrl: fresh.coverUrl, entries: fresh.entries });
       const res = await buildHybridQueue(fresh.entries, tracks, useSettings.getState().streamResolverUrl);
       setYtmResult(res);
     } catch (e) {
@@ -485,7 +486,7 @@ function YtmImportSheet(props: {
   busy: boolean;
   error: string | null;
   result: { queue: QueueItem[]; local: number; online: number; missing: number } | null;
-  pending: { id: string; url: string; title: string; entries: YtmEntry[] } | null;
+  pending: { id: string; url: string; title: string; coverUrl: string; entries: YtmEntry[] } | null;
   playlists: YtmPlaylist[];
   onUrl: (v: string) => void;
   onClose: () => void;
@@ -550,6 +551,13 @@ function YtmImportSheet(props: {
             <Text style={styles.savedHead}>SAVED PLAYLISTS</Text>
             {props.playlists.map((pl) => (
               <View key={pl.id} style={styles.savedRow}>
+                {pl.coverUrl ? (
+                  <Image source={{ uri: pl.coverUrl }} style={styles.savedCover} resizeMode="cover" />
+                ) : (
+                  <View style={[styles.savedCover, styles.savedCoverFallback]}>
+                    <Ionicons name="list" size={13} color={colors.textDim} />
+                  </View>
+                )}
                 <View style={styles.savedMeta}>
                   <Text numberOfLines={1} style={styles.savedTitle}>
                     {pl.title}
@@ -795,6 +803,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.hairline,
   },
+  savedCover: { width: 34, height: 34, borderRadius: 6, backgroundColor: colors.bg },
+  savedCoverFallback: { alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.hairline },
   savedMeta: { flex: 1 },
   savedTitle: { fontFamily: fonts.bodyMedium, fontSize: 12.5, color: colors.text },
   savedSub: { fontFamily: fonts.monoRegular, fontSize: 8.5, letterSpacing: 0.6, color: colors.textFaint, marginTop: 1 },

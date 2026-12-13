@@ -1,4 +1,5 @@
 import type { LibraryTrack } from '../stores/libraryStore';
+import { btPlayer } from '../native/btPlayer';
 import type { QueueItem } from '../stores/playerStore';
 
 export type YtmEntry = {
@@ -15,7 +16,7 @@ export type HybridQueueResult = {
   missing: number;
 };
 
-export type FetchedPlaylist = { title: string; entries: YtmEntry[] };
+export type FetchedPlaylist = { title: string; coverUrl: string; entries: YtmEntry[] };
 
 /**
  * Module 2 — fetch a YouTube / YouTube Music playlist page: playlist title
@@ -26,15 +27,10 @@ export async function fetchPlaylist(listId: string): Promise<FetchedPlaylist> {
   const hosts = ['https://www.youtube.com', 'https://music.youtube.com'];
   for (const host of hosts) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
-      const res = await fetch(`${host}/playlist?list=${encodeURIComponent(listId)}`, {
-        signal: controller.signal,
-        headers: { 'accept-language': 'en-US,en;q=0.9' },
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      const html = await res.text();
+      // Cookie-attached native GET — syncs as the signed-in YTM user when a
+      // session exists, falls back to a plain anonymous page otherwise.
+      const html = await btPlayer.webFetch(`${host}/playlist?list=${encodeURIComponent(listId)}`);
+      if (!html) continue;
       const rawTitle = html.match(/<title>([^<]+)<\/title>/)?.[1] ?? '';
       const title = rawTitle
         .replace(/\s*[-|]\s*YouTube Music\s*$/i, '')
@@ -59,12 +55,16 @@ export async function fetchPlaylist(listId: string): Promise<FetchedPlaylist> {
           });
         }
       }
-      if (out.length > 0) return { title: title || `Playlist ${listId.slice(0, 8)}`, entries: out };
+      const coverUrl =
+        html.match(/"thumbnail":\{"thumbnails":\[\{"url":"(https:\/\/[^"]+)"/)?.[1] ?? '';
+      if (out.length > 0) {
+        return { title: title || `Playlist ${listId.slice(0, 8)}`, coverUrl, entries: out };
+      }
     } catch {
       /* try next host */
     }
   }
-  return { title: '', entries: [] };
+  return { title: '', coverUrl: '', entries: [] };
 }
 
 const normalize = (s: string) =>
