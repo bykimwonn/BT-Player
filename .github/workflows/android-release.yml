@@ -7,6 +7,10 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+  pull-requests: write
+
 jobs:
   build-release:
     name: Build signed release APK
@@ -227,9 +231,26 @@ jobs:
           fi
           echo "diagnostics collection done"
 
+      - name: Publish APK to release-apk branch
+        run: |
+          set -o pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk ./BT-Player-release.apk
+          ls -la BT-Player-release.apk
+          git config user.name "bt-player-ci"
+          git config user.email "ci@btplayer.local"
+          git checkout -B release-apk
+          git add -f BT-Player-release.apk
+          git commit -m "APK build $GITHUB_SHA"
+          if ! git push origin release-apk --force 2>&1 | tee "$RUNNER_TEMP/push.log"; then
+            echo "::error title=APK branch push failed::$(tr '\n' '|' < "$RUNNER_TEMP/push.log" | tail -c 700)"
+            exit 1
+          fi
+          echo "APK pushed to release-apk branch"
+
       - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
           name: BT-Player-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
+          retention-days: 3
