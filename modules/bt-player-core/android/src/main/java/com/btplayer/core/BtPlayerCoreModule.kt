@@ -48,7 +48,8 @@ class BtPlayerCoreModule : Module() {
       "onVisualizerError",
       "onMusungoDevice",
       "onOutputDeviceChanged",
-      "onShareText"
+      "onShareText",
+      "onPoolNeedsRefill"
     )
 
     OnCreate {
@@ -61,9 +62,15 @@ class BtPlayerCoreModule : Module() {
       }
       // Surface a share payload that launched the app.
       appContext.currentActivity?.intent?.let { intent -> captureShareIntent(intent) }
+      // Module 3: rolling offline pool + connectivity-driven refill.
+      RollingPool.onNeedsRefill = {
+        sendEvent("onPoolNeedsRefill", emptyMap())
+      }
+      RollingPool.start(context)
     }
 
     OnDestroy {
+      RollingPool.stop()
       BTPlaybackService.listener = null
       VisualizerBridge.instance?.stop()
       btMonitor?.stop()
@@ -265,6 +272,116 @@ class BtPlayerCoreModule : Module() {
 
     // endregion
   }
+
+  // region connected accounts (Module 1)
+
+  /**
+   * Android CookieManager must accept cookies (first + third party) before
+   * the auth WebViews open, and flush() persists sessions to disk so they
+   * survive reboots.
+   */
+  Function("webSessionInit") {
+    try {
+      val cm = android.webkit.CookieManager.getInstance()
+      cm.setAcceptCookie(true)
+      cm.flush()
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webSessionInit failed", t)
+    }
+  }
+
+  Function("webSessionFlush") {
+    try {
+      android.webkit.CookieManager.getInstance().flush()
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webSessionFlush failed", t)
+    }
+  }
+
+  /** Per-service sign-out: strip that service's cookies only, then flush. */
+  Function("webSessionClear") { service: String ->
+    try {
+      val cm = android.webkit.CookieManager.getInstance()
+      val urls = when (service) {
+        "youtube" -> arrayOf(
+          "https://www.youtube.com",
+          "https://music.youtube.com",
+          "https://accounts.google.com"
+        )
+        "tiktok" -> arrayOf("https://www.tiktok.com")
+        else -> arrayOf(
+          "https://www.youtube.com",
+          "https://music.youtube.com",
+          "https://accounts.google.com",
+          "https://www.tiktok.com"
+        )
+      }
+      for (u in urls) cm.removeCookie(u)
+      cm.flush()
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webSessionClear failed", t)
+    }
+  }
+
+  /** `{youtube, tiktok}` — true when real auth cookies are present. */
+  AsyncFunction("webSessionStatus") {
+    try {
+      val cm = android.webkit.CookieManager.getInstance()
+      val google = cm.getCookie("https://accounts.google.com") ?: ""
+      val yt = cm.getCookie("https://www.youtube.com") ?: ""
+      val tt = cm.getCookie("https://www.tiktok.com") ?: ""
+      val youtubeOk =
+        google.contains("SID=") || google.contains("APISID=") ||
+          yt.contains("SID=") || yt.contains("APISID=")
+      val tiktokOk = tt.contains("sessionid=")
+      mapOf("youtube" to youtubeOk, "tiktok" to tiktokOk)
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webSessionStatus failed", t)
+      mapOf("youtube" to false, "tiktok" to false)
+    }
+  }
+
+  // endregion
+
+  // region rolling offline pool (Module 3)
+
+  AsyncFunction("poolAddCandidates") { json: String ->
+    RollingPool.addCandidates(json)
+  }
+
+  AsyncFunction("poolStatus") {
+    RollingPool.statusJson()
+  }
+
+  AsyncFunction("poolList") { offset: Int, limit: Int ->
+    RollingPool.listJson(offset, limit)
+  }
+
+  AsyncFunction("poolMarkWatched") { videoId: String, currentIndex: Int ->
+    RollingPool.markWatched(videoId, currentIndex)
+  }
+
+  AsyncFunction("poolOnFeedPage") { currentIndex: Int ->
+    RollingPool.onFeedPageChanged(currentIndex)
+  }
+
+  AsyncFunction("poolSetPinned") { videoId: String, pinned: Boolean ->
+    RollingPool.setPinned(videoId, pinned)
+  }
+
+  AsyncFunction("poolConfigure") { dataMode: String, targetSize: Int ->
+    RollingPool.configure(dataMode, targetSize)
+  }
+
+  AsyncFunction("poolSaveNow") { json: String ->
+    RollingPool.saveNow(json)
+  }
+
+  AsyncFunction("poolKickRefill") {
+    RollingPool.scheduleRefill()
+  }
+
+  // endregion
 
   // region library helpers
 

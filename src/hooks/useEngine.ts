@@ -19,6 +19,20 @@ export function useEngineBootstrap(): void {
     if (engineStarted) return;
     engineStarted = true;
     cleanupRef.current = subscribeAll();
+    // Module 1 + 3: enable cookie persistence and push the persisted pool
+    // guardrails into native prefs before any feed activity.
+    void btPlayer.webSessionInit().catch(() => {});
+    void btPlayer.webSessionStatus()
+      .then((st) => {
+        const set = useSettings.getState().set;
+        if (st) {
+          set('youtubeConnected', !!st.youtube);
+          set('tiktokConnected', !!st.tiktok);
+        }
+      })
+      .catch(() => {});
+    const poolCfg = useSettings.getState();
+    void btPlayer.poolConfigure(poolCfg.poolDataMode, poolCfg.poolTargetSize).catch(() => {});
     void btPlayer.getState().then((s) => {
       if (s && typeof s === 'object' && 'playing' in s) {
         usePlayer.getState().applyNativeState(s as never);

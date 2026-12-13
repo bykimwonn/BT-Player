@@ -34,6 +34,15 @@ export type SettingsState = {
   autoScanOnLaunch: boolean;
 
   favorites: Record<string, true>;
+
+  // connected accounts (Module 1)
+  youtubeConnected: boolean;
+  tiktokConnected: boolean;
+  feedWebSource: 'youtube' | 'tiktok' | null;
+
+  // rolling offline pool (Module 3)
+  poolDataMode: 'WIFI_AGGRESSIVE' | 'SMART_MOBILE' | 'WIFI_ONLY';
+  poolTargetSize: number; // 500 | 1000 | 2000 | 3000
   // dsp / eq
   activePreset: EQPresetId;
   customEq: number[]; // 10 gains, dB ±12
@@ -109,6 +118,13 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       excludeStatus: true,
       autoScanOnLaunch: true,
       favorites: {},
+
+      youtubeConnected: false,
+      tiktokConnected: false,
+      feedWebSource: null,
+
+      poolDataMode: 'WIFI_AGGRESSIVE',
+      poolTargetSize: 3000,
 
       activePreset: 'musungo',
       customEq: [...DEFAULT_EQ.custom],

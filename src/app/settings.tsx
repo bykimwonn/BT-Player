@@ -7,6 +7,7 @@ import { colors, fonts, radius } from '../theme';
 import { useSettings, EQ_LABELS } from '../stores/settingsStore';
 import { btPlayer, type AntiKillStatus } from '../native/btPlayer';
 import { clearWaveformCache } from '../services/waveformCache';
+import { AuthWebView } from '../components/AuthWebView';
 
 const Section = ({ title, icon, children }: { title: string; icon: keyof typeof Ionicons.glyphMap; children: React.ReactNode }) => (
   <View style={styles.section}>
@@ -50,6 +51,25 @@ export default function SettingsScreen() {
   const s = useSettings();
   const [antiKill, setAntiKill] = useState<AntiKillStatus | null>(null);
   const [cacheCleared, setCacheCleared] = useState(false);
+  const [authService, setAuthService] = useState<'youtube' | 'tiktok' | null>(null);
+  const [session, setSession] = useState<{ youtube: boolean; tiktok: boolean }>({ youtube: false, tiktok: false });
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      await btPlayer.webSessionInit();
+      const st = await btPlayer.webSessionStatus();
+      setSession({ youtube: !!st?.youtube, tiktok: !!st?.tiktok });
+      const set = useSettings.getState().set;
+      set('youtubeConnected', !!st?.youtube);
+      set('tiktokConnected', !!st?.tiktok);
+    } catch {
+      /* keep last known state */
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
 
   const refreshAntiKill = useCallback(async () => {
     try {
@@ -193,6 +213,107 @@ export default function SettingsScreen() {
           <Row label="Pre-buffer next videos" hint="Hidden native players prepare ahead">
             <Stepper value={s.prebufferCount} onChange={(v) => s.set('prebufferCount', v)} min={0} max={5} />
           </Row>
+
+          {/* Module 3 — Data Mode Guardrail */}
+          <Row label="Data mode" hint="Rolling pool download guardrail">
+            <View style={styles.segment}>
+              {(
+                [
+                  ['WIFI_AGGRESSIVE', 'WI-FI\nAGGRESSIVE'],
+                  ['SMART_MOBILE', 'SMART\nMOBILE'],
+                  ['WIFI_ONLY', 'WI-FI\nONLY'],
+                ] as const
+              ).map(([mode, label]) => (
+                <Pressable
+                  key={mode}
+                  style={[styles.segmentItem, s.poolDataMode === mode && styles.segmentItemOn]}
+                  onPress={() => {
+                    s.set('poolDataMode', mode);
+                    void btPlayer.poolConfigure(mode, s.poolTargetSize);
+                  }}
+                >
+                  <Text style={[styles.segmentText, s.poolDataMode === mode && styles.segmentTextOn, styles.segmentMultiline]}>
+                    {label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          </Row>
+          <Row label="Pool target" hint="Auto-fill goal for the offline video pool">
+            <Stepper
+              value={s.poolTargetSize}
+              onChange={(v) => {
+                s.set('poolTargetSize', v);
+                void btPlayer.poolConfigure(s.poolDataMode, v);
+              }}
+              suffix=" vids"
+              step={500}
+              min={500}
+              max={3000}
+            />
+          </Row>
+        </Section>
+
+        {/* Connected Accounts (Module 1) */}
+        <Section title="CONNECTED ACCOUNTS" icon="person-circle-outline">
+          <Row
+            label="YouTube / YouTube Music"
+            hint={session.youtube ? 'Personal recommendations + playlists active' : 'Sign in for personalized Shorts & YTM'}
+          >
+            <View style={[styles.dot, { backgroundColor: session.youtube ? colors.success : colors.textFaint }]} />
+          </Row>
+          <View style={styles.fixRow}>
+            <Pressable style={styles.fixBtn} onPress={() => setAuthService('youtube')}>
+              <Text style={styles.fixText}>{session.youtube ? 'RECONNECT' : 'SIGN IN TO YOUTUBE'}</Text>
+            </Pressable>
+            {session.youtube ? (
+              <Pressable
+                style={[styles.fixBtn, styles.signOutBtn]}
+                onPress={() => {
+                  void btPlayer.webSessionClear('youtube').then(() => {
+                    const set = useSettings.getState().set;
+                    set('youtubeConnected', false);
+                    if (s.feedWebSource === 'youtube') set('feedWebSource', null);
+                    setSession((v) => ({ ...v, youtube: false }));
+                  });
+                }}
+              >
+                <Text style={styles.signOutText}>SIGN OUT & CLEAR COOKIES</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {session.youtube ? (
+            <Text style={styles.connectedLabel}>YOUTUBE CONNECTED</Text>
+          ) : null}
+
+          <Row label="TikTok" hint={session.tiktok ? 'For You + Following play inside BT Player' : 'Sign in for your real FYP'}>
+            <View style={[styles.dot, { backgroundColor: session.tiktok ? colors.cyan : colors.textFaint }]} />
+          </Row>
+          <View style={styles.fixRow}>
+            <Pressable style={[styles.fixBtn, styles.tiktokBtn]} onPress={() => setAuthService('tiktok')}>
+              <Text style={[styles.fixText, styles.tiktokText]}>{session.tiktok ? 'RECONNECT' : 'SIGN IN TO TIKTOK'}</Text>
+            </Pressable>
+            {session.tiktok ? (
+              <Pressable
+                style={[styles.fixBtn, styles.signOutBtn]}
+                onPress={() => {
+                  void btPlayer.webSessionClear('tiktok').then(() => {
+                    const set = useSettings.getState().set;
+                    set('tiktokConnected', false);
+                    if (s.feedWebSource === 'tiktok') set('feedWebSource', null);
+                    setSession((v) => ({ ...v, tiktok: false }));
+                  });
+                }}
+              >
+                <Text style={styles.signOutText}>SIGN OUT & CLEAR COOKIES</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {session.tiktok ? <Text style={[styles.connectedLabel, styles.connectedTiktok]}>TIKTOK CONNECTED</Text> : null}
+          <Pressable style={styles.refreshBtn} onPress={() => void refreshSessions()}>
+            <Ionicons name="refresh" size={13} color={colors.textDim} />
+            <Text style={styles.refreshText}>REFRESH SESSION STATUS</Text>
+          </Pressable>
         </Section>
 
         {/* 5 — Video & Subtitles */}
@@ -288,6 +409,8 @@ export default function SettingsScreen() {
           </View>
         </Section>
       </ScrollView>
+
+      {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
     </SafeAreaView>
   );
 }
@@ -378,6 +501,19 @@ const styles = StyleSheet.create({
   segmentItemOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   segmentText: { fontFamily: fonts.mono, fontSize: 10, color: colors.textDim },
   segmentTextOn: { color: colors.accent },
+  segmentMultiline: { textAlign: 'center', fontSize: 8.5, lineHeight: 11 },
+  signOutBtn: { borderColor: colors.danger, backgroundColor: 'rgba(255, 77, 94, 0.12)' },
+  signOutText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 0.8, color: colors.danger },
+  tiktokBtn: { borderColor: colors.cyan, backgroundColor: colors.cyanSoft },
+  tiktokText: { color: colors.cyan },
+  connectedLabel: {
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 1.6,
+    color: colors.success,
+    paddingBottom: 8,
+  },
+  connectedTiktok: { color: colors.cyan },
   about: { paddingVertical: 12, gap: 4 },
   aboutLine: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 0.8, color: colors.textFaint },
 });

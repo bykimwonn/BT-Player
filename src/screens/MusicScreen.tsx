@@ -20,6 +20,8 @@ import { playAudioQueue, ensureVisualizer } from '../hooks/useEngine';
 import { btPlayer } from '../native/btPlayer';
 import { colors, fonts, radius } from '../theme';
 import { fmt } from '../components/WaveformScrubber';
+import { useYtm, type YtmPlaylist } from '../stores/ytmStore';
+import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from '../services/ytm';
 
 type Props = {
   onOpenStage: () => void;
@@ -56,6 +58,11 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   const [ytmBusy, setYtmBusy] = useState(false);
   const [ytmError, setYtmError] = useState<string | null>(null);
   const [ytmResult, setYtmResult] = useState<{ queue: QueueItem[]; local: number; online: number; missing: number } | null>(null);
+  const [ytmPending, setYtmPending] = useState<{ id: string; url: string; title: string; entries: YtmEntry[] } | null>(null);
+  const playlists = useYtm((s) => s.playlists);
+  const savePlaylist = useYtm((s) => s.savePlaylist);
+  const updateEntries = useYtm((s) => s.updateEntries);
+  const removePlaylist = useYtm((s) => s.removePlaylist);
 
   // Lazy folder map — only fetched when the FOLDERS chip is first used.
   useEffect(() => {
@@ -317,6 +324,8 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
           busy={ytmBusy}
           error={ytmError}
           result={ytmResult}
+          pending={ytmPending}
+          playlists={playlists}
           onUrl={setYtmUrl}
           onClose={() => setYtmOpen(false)}
           onImport={() => void runYtmImport()}
@@ -327,78 +336,81 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
               setYtmOpen(false);
             }
           }}
+          onSave={() => {
+            if (ytmPending) {
+              savePlaylist({
+                id: ytmPending.id,
+                title: ytmPending.title,
+                url: ytmPending.url,
+                entries: ytmPending.entries,
+                syncedAt: Date.now(),
+              });
+            }
+          }}
+          onPlaySaved={(pl) => void playSaved(pl)}
+          onSync={(pl) => void syncSaved(pl)}
+          onRemove={removePlaylist}
         />
       ) : null}
     </View>
   );
 
-  /** §3 YTM importer: playlist URL → hybrid local+online queue. */
+  /** Module 2 — playlist URL → persisted metadata + hybrid local+online queue. */
   async function runYtmImport() {
     setYtmBusy(true);
     setYtmError(null);
     setYtmResult(null);
     try {
-      const listId = ytmUrl.match(/[?&]list=([\w-]{6,})/)?.[1];
+      const listId = parsePlaylistId(ytmUrl);
       if (!listId) throw new Error('PASTE A music.youtube.com PLAYLIST LINK');
-
-      const entries = await fetchPlaylistEntries(listId);
-      if (entries.length === 0) throw new Error('PLAYLIST UNAVAILABLE (CONSENT WALL OR EMPTY)');
-
-      const norm = (s: string) =>
-        s
-          .toLowerCase()
-          .replace(/\([^)]*(mp3|kbps|\d{2,4}\s?k)[^)]*\)/gi, ' ')
-          .replace(/[^a-z0-9]+/g, ' ')
-          .trim();
-      const localByTitle = new Map<string, LibraryTrack>();
-      for (const t of tracks) {
-        const key = norm(t.title);
-        if (key && !localByTitle.has(key)) localByTitle.set(key, t);
-      }
-
-      const resolver = useSettings.getState().streamResolverUrl.trim().replace(/\/$/, '');
-      const queue: QueueItem[] = [];
-      let local = 0;
-      let online = 0;
-      let missing = 0;
-
-      for (const e of entries.slice(0, 100)) {
-        const key = norm(e.title);
-        const match = key ? localByTitle.get(key) : undefined;
-        if (match) {
-          queue.push({ id: match.id, uri: match.uri, title: match.title, artist: match.artist, durationMs: match.durationMs });
-          local++;
-          continue;
-        }
-        if (resolver) {
-          try {
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 6000);
-            const res = await fetch(`${resolver}/stream?videoId=${encodeURIComponent(e.videoId)}`, { signal: controller.signal });
-            clearTimeout(timer);
-            if (res.ok) {
-              const data = (await res.json()) as { url?: string };
-              if (data.url) {
-                queue.push({ id: e.videoId, uri: data.url, title: e.title, artist: e.artist, durationMs: 0 });
-                online++;
-                continue;
-              }
-            }
-          } catch {
-            /* resolver offline — item counts as missing */
-          }
-        }
-        missing++;
-      }
-
-      if (queue.length === 0) throw new Error('NO MATCHES — SET A STREAM RESOLVER IN SETTINGS');
-      setYtmResult({ queue, local, online, missing });
+      const pl = await fetchPlaylist(listId);
+      if (pl.entries.length === 0) throw new Error('PLAYLIST UNAVAILABLE (CONSENT WALL OR EMPTY)');
+      setYtmPending({ id: listId, url: ytmUrl, title: pl.title, entries: pl.entries });
+      const res = await buildHybridQueue(pl.entries, tracks, useSettings.getState().streamResolverUrl);
+      setYtmResult(res);
     } catch (e) {
       setYtmError(e instanceof Error ? e.message : 'IMPORT FAILED');
     } finally {
       setYtmBusy(false);
     }
   }
+
+  /** PLAY a saved playlist — rebuilds its hybrid queue on demand. */
+  async function playSaved(pl: YtmPlaylist) {
+    setYtmBusy(true);
+    setYtmError(null);
+    try {
+      const res = await buildHybridQueue(pl.entries, tracks, useSettings.getState().streamResolverUrl);
+      if (res.queue.length === 0) throw new Error('NOTHING PLAYABLE — SET A STREAM RESOLVER');
+      playAudioQueue(res.queue, 0, 0);
+      void ensureVisualizer();
+      setYtmOpen(false);
+    } catch (e) {
+      setYtmError(e instanceof Error ? e.message : 'PLAY FAILED');
+    } finally {
+      setYtmBusy(false);
+    }
+  }
+
+  /** SYNC NOW — refetch the playlist from YouTube and refresh the preview. */
+  async function syncSaved(pl: YtmPlaylist) {
+    setYtmBusy(true);
+    setYtmError(null);
+    setYtmResult(null);
+    try {
+      const fresh = await fetchPlaylist(pl.id);
+      if (fresh.entries.length === 0) throw new Error('SYNC FAILED (CONSENT WALL OR EMPTY)');
+      updateEntries(pl.id, fresh.entries);
+      setYtmPending({ id: pl.id, url: pl.url, title: fresh.title || pl.title, entries: fresh.entries });
+      const res = await buildHybridQueue(fresh.entries, tracks, useSettings.getState().streamResolverUrl);
+      setYtmResult(res);
+    } catch (e) {
+      setYtmError(e instanceof Error ? e.message : 'SYNC FAILED');
+    } finally {
+      setYtmBusy(false);
+    }
+  }
+
 }
 
 /** Album art (lazy) for regular rows, animated 3-bar EQ icon while playing. */
@@ -467,16 +479,22 @@ function EqBars() {
   );
 }
 
-/** §3 YTM import sheet — paste a playlist link, review the hybrid queue, play. */
+/** Module 2 — import sheet: paste, preview the hybrid queue, save & sync. */
 function YtmImportSheet(props: {
   url: string;
   busy: boolean;
   error: string | null;
   result: { queue: QueueItem[]; local: number; online: number; missing: number } | null;
+  pending: { id: string; url: string; title: string; entries: YtmEntry[] } | null;
+  playlists: YtmPlaylist[];
   onUrl: (v: string) => void;
   onClose: () => void;
   onImport: () => void;
   onPlay: () => void;
+  onSave: () => void;
+  onPlaySaved: (pl: YtmPlaylist) => void;
+  onSync: (pl: YtmPlaylist) => void;
+  onRemove: (id: string) => void;
 }) {
   return (
     <View style={styles.sheetBackdrop}>
@@ -488,7 +506,7 @@ function YtmImportSheet(props: {
           </Pressable>
         </View>
         <Text style={styles.sheetHint}>
-          PASTE music.youtube.com/playlist?list=… — MATCHED SONGS PLAY FROM YOUR LIBRARY, THE REST STREAM ONLINE
+          PASTE music.youtube.com/playlist?list=… — MATCHED SONGS PLAY FROM YOUR LIBRARY, THE REST STREAM ONLINE AND CACHE FOR OFFLINE
         </Text>
         <View style={styles.sheetInputRow}>
           <TextInput
@@ -512,61 +530,50 @@ function YtmImportSheet(props: {
               {props.result.queue.length} READY · {props.result.local} LOCAL · {props.result.online} ONLINE
               {props.result.missing > 0 ? ` · ${props.result.missing} UNAVAILABLE` : ''}
             </Text>
-            <Pressable style={styles.playBtn} onPress={props.onPlay}>
-              <Ionicons name="play" size={16} color={colors.bg} />
-              <Text style={styles.playBtnText}>PLAY HYBRID QUEUE</Text>
-            </Pressable>
+            <View style={styles.resultBtns}>
+              <Pressable style={styles.playBtn} onPress={props.onPlay}>
+                <Ionicons name="play" size={16} color={colors.bg} />
+                <Text style={styles.playBtnText}>PLAY</Text>
+              </Pressable>
+              {props.pending ? (
+                <Pressable style={styles.saveBtn} onPress={props.onSave}>
+                  <Ionicons name="bookmark" size={15} color={colors.bg} />
+                  <Text style={styles.saveBtnText}>SAVE ({props.pending.entries.length})</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+
+        {props.playlists.length > 0 ? (
+          <View style={styles.savedBox}>
+            <Text style={styles.savedHead}>SAVED PLAYLISTS</Text>
+            {props.playlists.map((pl) => (
+              <View key={pl.id} style={styles.savedRow}>
+                <View style={styles.savedMeta}>
+                  <Text numberOfLines={1} style={styles.savedTitle}>
+                    {pl.title}
+                  </Text>
+                  <Text style={styles.savedSub}>
+                    {pl.entries.length} TRACKS · SYNCED {new Date(pl.syncedAt).toLocaleDateString()}
+                  </Text>
+                </View>
+                <Pressable style={styles.savedBtn} onPress={() => props.onPlaySaved(pl)} disabled={props.busy}>
+                  <Ionicons name="play" size={13} color={colors.bg} />
+                </Pressable>
+                <Pressable style={styles.syncBtn} onPress={() => props.onSync(pl)} disabled={props.busy}>
+                  <Text style={styles.syncBtnText}>SYNC NOW</Text>
+                </Pressable>
+                <Pressable hitSlop={8} onPress={() => props.onRemove(pl.id)}>
+                  <Ionicons name="trash-outline" size={15} color={colors.textFaint} />
+                </Pressable>
+              </View>
+            ))}
           </View>
         ) : null}
       </View>
     </View>
   );
-}
-
-/**
- * Fetch a YouTube/YTM playlist page and pull `[videoId, title, artist]`
- * entries out of the server-rendered `ytInitialData` blob. Falls back from
- * youtube.com to music.youtube.com (consent walls differ per host).
- */
-async function fetchPlaylistEntries(
-  listId: string
-): Promise<{ videoId: string; title: string; artist: string }[]> {
-  const hosts = ['https://www.youtube.com', 'https://music.youtube.com'];
-  for (const host of hosts) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
-      const res = await fetch(`${host}/playlist?list=${encodeURIComponent(listId)}`, {
-        signal: controller.signal,
-        headers: { 'accept-language': 'en-US,en;q=0.9' },
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-      const html = await res.text();
-      const out: { videoId: string; title: string; artist: string }[] = [];
-      const chunks = html.split('"playlistVideoRenderer"');
-      for (let i = 1; i < chunks.length && out.length < 200; i++) {
-        const chunk = chunks[i].slice(0, 2500);
-        const id = chunk.match(/"videoId":"([\w-]{6,})"/)?.[1];
-        const title = chunk.match(/"title":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/)?.[1];
-        const artist =
-          chunk.match(/"longBylineText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/)?.[1] ??
-          chunk.match(/"ownerText":\{"runs":\[\{"text":"((?:[^"\\]|\\.)*)"/)?.[1] ??
-          'Unknown Artist';
-        if (id && title) {
-          out.push({
-            videoId: id,
-            title: title.replace(/\\u0026/g, '&').replace(/\\"/g, '"'),
-            artist: artist.replace(/\\u0026/g, '&'),
-          });
-        }
-      }
-      if (out.length > 0) return out;
-    } catch {
-      /* try next host */
-    }
-  }
-  return [];
 }
 
 const styles = StyleSheet.create({
@@ -766,4 +773,46 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   playBtnText: { fontFamily: fonts.mono, fontSize: 11.5, letterSpacing: 1.6, color: colors.bg },
+  resultBtns: { flexDirection: 'row', gap: 8 },
+  saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    height: 42,
+    paddingHorizontal: 16,
+    borderRadius: radius.md,
+    backgroundColor: colors.cyan,
+  },
+  saveBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.4, color: colors.bg },
+  savedBox: { gap: 6, borderTopWidth: 1, borderTopColor: colors.hairline, paddingTop: 10 },
+  savedHead: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.6, color: colors.textDim },
+  savedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+  },
+  savedMeta: { flex: 1 },
+  savedTitle: { fontFamily: fonts.bodyMedium, fontSize: 12.5, color: colors.text },
+  savedSub: { fontFamily: fonts.monoRegular, fontSize: 8.5, letterSpacing: 0.6, color: colors.textFaint, marginTop: 1 },
+  savedBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  syncBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 7,
+    borderRadius: radius.sm,
+    backgroundColor: colors.cyanSoft,
+    borderWidth: 1,
+    borderColor: colors.cyan,
+  },
+  syncBtnText: { fontFamily: fonts.mono, fontSize: 8.5, letterSpacing: 0.8, color: colors.cyan },
 });

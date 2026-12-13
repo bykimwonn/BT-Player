@@ -95,6 +95,25 @@ export const btPlayer = {
   // — library helpers (§3) —
   getAssetFolders: (ids: string[]): Promise<Record<string, string>> => BtPlayerCore.getAssetFolders(ids),
   getAlbumArt: (uri: string): Promise<string | null> => BtPlayerCore.getAlbumArt(uri),
+
+  // — connected accounts (Module 1) —
+  webSessionInit: (): Promise<void> => BtPlayerCore.webSessionInit(),
+  webSessionFlush: (): Promise<void> => BtPlayerCore.webSessionFlush(),
+  webSessionClear: (service: string): Promise<void> => BtPlayerCore.webSessionClear(service),
+  webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
+
+  // — rolling offline pool (Module 3) —
+  poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
+  poolStatus: (): Promise<string> => BtPlayerCore.poolStatus(),
+  poolList: (offset: number, limit: number): Promise<string> => BtPlayerCore.poolList(offset, limit),
+  poolMarkWatched: (videoId: string, currentIndex: number): Promise<void> =>
+    BtPlayerCore.poolMarkWatched(videoId, currentIndex),
+  poolOnFeedPage: (currentIndex: number): Promise<string> => BtPlayerCore.poolOnFeedPage(currentIndex),
+  poolSetPinned: (videoId: string, pinned: boolean): Promise<void> => BtPlayerCore.poolSetPinned(videoId, pinned),
+  poolConfigure: (dataMode: string, targetSize: number): Promise<void> =>
+    BtPlayerCore.poolConfigure(dataMode, targetSize),
+  poolSaveNow: (item: unknown): Promise<string> => BtPlayerCore.poolSaveNow(JSON.stringify(item)),
+  poolKickRefill: (): Promise<void> => BtPlayerCore.poolKickRefill(),
   openBatteryOptimizationSettings: () => BtPlayerCore.openBatteryOptimizationSettings(),
   openNotificationSettings: () => BtPlayerCore.openNotificationSettings(),
   openAutostartSettings: () => BtPlayerCore.openAutostartSettings(),
@@ -122,7 +141,8 @@ export const btPlayer = {
   onMusungoDevice: (cb: (e: { name: string }) => void): EventSubscription =>
     emitter.addListener('onMusungoDevice', cb),
   onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean }) => void): EventSubscription =>
-    emitter.addListener('onOutputDeviceChanged', cb),
+    emitter.addListener('onOutputDeviceChanged', cb),  onPoolNeedsRefill: (cb: () => void): EventSubscription =>
+    emitter.addListener('onPoolNeedsRefill', cb),
   onShareText: (cb: (e: { text: string }) => void): EventSubscription =>
     emitter.addListener('onShareText', cb),
 };
