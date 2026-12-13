@@ -58,7 +58,9 @@ export type Caption = { original: string; translated: string };
 export function useLiveCaptions(active: boolean, sourceLang: string): Caption | null {
   const [caption, setCaption] = useState<Caption | null>(null);
   const activeRef = useRef(active);
-  activeRef.current = active;
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
 
   useEffect(() => {
     if (!active) {
