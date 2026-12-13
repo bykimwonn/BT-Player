@@ -63,7 +63,7 @@ export type SettingsState = {
 
 export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
   // Musungo Signature — locked: exact 10-band curve, knobs Sub-Bass 40 / Widener 40.
-  musungo: [6, 4.5, 2, 0, -1, 1, 2.5, 3, 2, 1],
+  musungo: [5.5, 4.5, 2, -1.5, 0, 0, 2.5, 2.5, 4, 4],
   amapiano: [7, 5.5, 3, 1.5, 0, 0.5, 1, 1.5, 1, 0.5],
   deepSub: [8, 6, 3, 1, 0, -1, -1, 0, 0, 0],
   vocalStudy: [-3, -2, 0, 1.5, 3, 4, 3, 1.5, 0, -1],
@@ -74,7 +74,7 @@ export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
 };
 
 export const PRESET_KNOBS: Record<EQPresetId, { subBass: number; widener: number }> = {
-  musungo: { subBass: 40, widener: 40 },
+  musungo: { subBass: 45, widener: 40 },
   amapiano: { subBass: 60, widener: 30 },
   deepSub: { subBass: 80, widener: 10 },
   vocalStudy: { subBass: 20, widener: 50 },
@@ -108,7 +108,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
 
       activePreset: 'musungo',
       customEq: [...DEFAULT_EQ.custom],
-      subBass: 40,
+      subBass: 45,
       widener: 40,
       preAmp: 0,
       nightCinema: false,

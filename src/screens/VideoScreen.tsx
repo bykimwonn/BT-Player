@@ -3,7 +3,6 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { scanVideos } from '../services/mediaScanner';
 import { useVideo, type VideoItem } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
@@ -72,7 +71,9 @@ export function VideoScreen() {
           keyExtractor={(v) => v.id}
           contentContainerStyle={styles.listContent}
           renderItem={({ item, index }) => (
-            <Animated.View entering={FadeInDown.delay(Math.min(index, 10) * 20).duration(240)}>
+            // Plain View: entering animations strand recycled FlashList cells at
+            // opacity 0 (blank gaps) — §1 layout guard.
+            <View>
               <Pressable
                 style={styles.card}
                 onPress={() => openTheater(index)}
@@ -94,7 +95,7 @@ export function VideoScreen() {
                   <Ionicons name="headset" size={15} color={colors.cyan} />
                 </View>
               </Pressable>
-            </Animated.View>
+            </View>
           )}
         />
       )}
@@ -133,7 +134,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.hairline,
-    padding: 10,
+    height: 84,
+    paddingHorizontal: 10,
     marginBottom: 8,
   },
   thumb: {

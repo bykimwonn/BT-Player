@@ -57,6 +57,7 @@ export function FeedScreen() {
           <WebView
             source={{ uri: fallbackUrl(topic) }}
             style={styles.webview}
+            injectedJavaScript={YT_CHROME_CSS}
             allowsInlineMediaPlayback
             mediaPlaybackRequiresUserAction={false}
             startInLoadingState
@@ -131,6 +132,7 @@ function FeedPlayer({ item, active }: { item: FeedItem; active: boolean }) {
         <WebView
           source={{ uri: embedUrl(item.uri) }}
           style={styles.webview}
+          injectedJavaScript={YT_CHROME_CSS}
           allowsInlineMediaPlayback
           mediaPlaybackRequiresUserAction={false}
         />
@@ -189,6 +191,32 @@ function TopicChips({ topic, onSelect }: { topic: string; onSelect: (t: string) 
     </View>
   );
 }
+
+/**
+ * YouTube ships a persistent `Home | Shorts | You` pivot bar (mobile markup)
+ * and desktop masthead/guide chrome that would float over the feed. Injected
+ * once after load, it strips all of it so the feed stays edge-to-edge.
+ */
+const YT_CHROME_CSS = `
+(() => {
+  const style = document.createElement('style');
+  style.textContent = \`
+    ytm-pivot-bar-renderer, .pivot-bar, .pivot-bar-item,
+    ytm-mobile-topbar-renderer, ytm-slim-video-action-bar-renderer,
+    #masthead-container, #guide-container, ytd-mini-guide-renderer,
+    ytd-browse-header-renderer, ytd-watch-flexy #secondary,
+    ytd-comments-entry-point-renderer, ytm-related-chip-cloud-renderer {
+      display: none !important;
+      visibility: hidden !important;
+      height: 0 !important;
+      max-height: 0 !important;
+    }
+    html, body { background: #060709 !important; margin: 0 !important; }
+  \`;
+  document.documentElement.appendChild(style);
+  return true;
+})();
+`;
 
 function fallbackUrl(topic: string): string {
   return `https://www.youtube.com/results?search_query=${encodeURIComponent(`${topic} mix`)}`;

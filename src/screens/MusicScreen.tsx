@@ -2,7 +2,6 @@ import React, { useMemo } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useLibrary, type LibraryTrack } from '../stores/libraryStore';
 import { useSettings } from '../stores/settingsStore';
 import { usePlayer, type QueueItem } from '../stores/playerStore';
@@ -38,7 +37,9 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   const renderItem = ({ item, index }: { item: LibraryTrack; index: number }) => {
     const isCurrent = current?.id === item.id;
     return (
-      <Animated.View entering={FadeInDown.delay(Math.min(index, 12) * 18).duration(260)}>
+      // Plain View: Reanimated entering animations inside FlashList leave
+      // recycled cells stuck at opacity 0 — the blank-gap bug (§1).
+      <View>
         <Pressable
           style={[styles.row, isCurrent && styles.rowActive]}
           onPress={() => playAt(index)}
@@ -64,7 +65,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
             color={colors.textFaint}
           />
         </Pressable>
-      </Animated.View>
+      </View>
     );
   };
 
@@ -194,13 +195,13 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    paddingVertical: 9,
+    height: 68,
     paddingHorizontal: 10,
     backgroundColor: colors.surface,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.hairline,
-    marginBottom: 6,
+    marginBottom: 8,
   },
   rowActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   rowIndex: {

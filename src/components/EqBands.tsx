@@ -68,9 +68,11 @@ function Band({ label, gain, disabled, onCommit }: { label: string; gain: number
 
 /** 10-band EQ rack — drag each fader, ±12 dB. */
 export function EqBands({ gains, onChange, disabled }: Props) {
+  // Corrupted persisted state must never take the render down: pad to 10 bands.
+  const list: number[] = Array.isArray(gains) && gains.length >= 10 ? gains : new Array(10).fill(0);
   return (
     <View style={styles.rack}>
-      {gains.map((g, i) => (
+      {list.map((g, i) => (
         <Band
           key={EQ_LABELS[i]}
           label={EQ_LABELS[i]}

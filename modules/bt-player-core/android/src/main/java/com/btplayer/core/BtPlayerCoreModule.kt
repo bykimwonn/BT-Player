@@ -2,6 +2,7 @@ package com.btplayer.core
 
 import android.Manifest
 import android.content.ComponentName
+import android.util.Log
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
@@ -51,6 +52,7 @@ class BtPlayerCoreModule : Module() {
     )
 
     OnCreate {
+      installCrashHandler()
       BTPlaybackService.listener = serviceListener
       VisualizerBridge.getOrCreate(context).listener = visualizerListener
       btMonitor = BluetoothProfileMonitor(context).also {
@@ -132,30 +134,61 @@ class BtPlayerCoreModule : Module() {
     // region DSP
 
     Function("dspAttach") { sessionId: Int ->
-      DspEngine.getOrCreate(context).attach(sessionId)
+      if (sessionId <= 0) return@Function
+      try {
+        DspEngine.getOrCreate(context).attach(sessionId)
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspAttach($sessionId) failed", t)
+      }
     }
-    Function("dspDetach") { DspEngine.instance?.release() }
+    Function("dspDetach") {
+      try {
+        DspEngine.instance?.release()
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspDetach failed", t)
+      }
+    }
     Function("dspSetEq") { gains: List<Double> ->
-      val arr = FloatArray(gains.size) { gains[it].toFloat() }
-      DspEngine.getOrCreate(context).setEqGains(arr)
+      try {
+        val arr = FloatArray(gains.size) { gains[it].toFloat() }
+        DspEngine.getOrCreate(context).setEqGains(arr)
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspSetEq failed", t)
+      }
     }
     Function("dspSetKnob") { name: String, value: Double ->
-      val engine = DspEngine.getOrCreate(context)
-      when (name) {
-        "subBass" -> engine.setSubBass(value.toFloat())
-        "widener" -> engine.setWidener(value.toFloat())
-        "preAmp" -> engine.setPreAmp(value.toFloat())
+      try {
+        val engine = DspEngine.getOrCreate(context)
+        when (name) {
+          "subBass" -> engine.setSubBass(value.toFloat())
+          "widener" -> engine.setWidener(value.toFloat())
+          "preAmp" -> engine.setPreAmp(value.toFloat())
+        }
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspSetKnob($name) failed", t)
       }
     }
     Function("dspSetNightCinema") { enabled: Boolean ->
-      DspEngine.getOrCreate(context).setNightCinema(enabled)
+      try {
+        DspEngine.getOrCreate(context).setNightCinema(enabled)
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspSetNightCinema failed", t)
+      }
     }
     Function("dspSetSpeakerSafe") { active: Boolean ->
-      DspEngine.getOrCreate(context).setSpeakerSafe(active)
+      try {
+        DspEngine.getOrCreate(context).setSpeakerSafe(active)
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspSetSpeakerSafe failed", t)
+      }
     }
     Function("dspSetLimiter") { thresholdDb: Double, attackMs: Double, releaseMs: Double ->
-      DspEngine.getOrCreate(context)
-        .setLimiter(thresholdDb.toFloat(), attackMs.toFloat(), releaseMs.toFloat())
+      try {
+        DspEngine.getOrCreate(context)
+          .setLimiter(thresholdDb.toFloat(), attackMs.toFloat(), releaseMs.toFloat())
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "dspSetLimiter failed", t)
+      }
     }
 
     // endregion
@@ -163,10 +196,19 @@ class BtPlayerCoreModule : Module() {
     // region visualizer
 
     Function("startVisualizer") {
-      val bridge = VisualizerBridge.getOrCreate(context)
-      bridge.start()
+      try {
+        VisualizerBridge.getOrCreate(context).start()
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "startVisualizer failed", t)
+      }
     }
-    Function("stopVisualizer") { VisualizerBridge.instance?.stop() }
+    Function("stopVisualizer") {
+      try {
+        VisualizerBridge.instance?.stop()
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "stopVisualizer failed", t)
+      }
+    }
     Function("isVisualizerRunning") { VisualizerBridge.instance?.isStarted == true }
 
     AsyncFunction("requestRecordAudioPermission") { promise: Promise ->
@@ -223,6 +265,58 @@ class BtPlayerCoreModule : Module() {
 
     // endregion
   }
+
+  // region crash recovery
+
+  /**
+   * Zero-tolerance crash guard: every uncaught native exception is appended to
+   * `Android/media/com.btplayer.app/logs/crash.log` (writable without
+   * permissions on Android 13+), then the app relaunches its main activity
+   * instead of staying dead after a force-close.
+   */
+  private fun installCrashHandler() {
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+      try {
+        val dir = java.io.File(
+          android.os.Environment.getExternalStorageDirectory(),
+          "Android/media/${context.packageName}/logs"
+        )
+        dir.mkdirs()
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+          .format(java.util.Date())
+        java.io.File(dir, "crash.log").appendText(
+          "[$stamp] thread=${thread.name}\n$throwable\n" +
+            throwable.stackTrace.joinToString("\n") { "    at $it" } +
+            "\n    caused-by: ${throwable.cause}\n\n"
+        )
+      } catch (_: Throwable) {
+      }
+      // Recover the UI: enqueue a fresh launch, then restart the process so
+      // the system hosts the new activity in a clean process.
+      try {
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+          addFlags(
+            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+              android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+          )
+        }
+        if (intent != null) context.startActivity(intent)
+      } catch (_: Throwable) {
+      }
+      try {
+        android.os.Process.killProcess(android.os.Process.myPid())
+        Runtime.getRuntime().exit(0)
+      } catch (_: Throwable) {
+        try {
+          previous?.uncaughtException(thread, throwable)
+        } catch (_: Throwable) {
+        }
+      }
+    }
+  }
+
+  // endregion
 
   // region service plumbing
 

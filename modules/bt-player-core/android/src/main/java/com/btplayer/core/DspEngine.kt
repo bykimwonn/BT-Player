@@ -69,6 +69,12 @@ class DspEngine private constructor(private val context: Context) {
 
   @Synchronized
   fun attach(newSessionId: Int) {
+    // Zero-tolerance guard: never touch the audio HAL with an invalid session.
+    // The EQ screen stays in preview mode until a real session is published.
+    if (newSessionId <= 0) {
+      Log.i(TAG, "attach refused: audioSessionId=$newSessionId (preview mode)")
+      return
+    }
     if (newSessionId == sessionId && dynamics != null) return
     release()
     sessionId = newSessionId
@@ -76,7 +82,7 @@ class DspEngine private constructor(private val context: Context) {
       bassBoost = BassBoost(0, newSessionId).also {
         it.setEnabled(subBassPercent > 0f)
       }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "BassBoost unavailable on session $newSessionId", e)
       bassBoost = null
     }
@@ -84,13 +90,13 @@ class DspEngine private constructor(private val context: Context) {
       virtualizer = Virtualizer(0, newSessionId).also {
         it.setEnabled(widenerPercent > 0f)
       }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "Virtualizer unavailable on session $newSessionId", e)
       virtualizer = null
     }
     try {
       loudness = LoudnessEnhancer(newSessionId)
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "LoudnessEnhancer unavailable on session $newSessionId", e)
       loudness = null
     }
@@ -105,7 +111,7 @@ class DspEngine private constructor(private val context: Context) {
       ).build()
       dynamics = DynamicsProcessing(0, newSessionId, config)
       configureDynamics()
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "DynamicsProcessing unavailable on session $newSessionId", e)
       dynamics = null
     }
@@ -118,7 +124,7 @@ class DspEngine private constructor(private val context: Context) {
       try {
         fx.setEnabled(false)
         fx.release()
-      } catch (_: Exception) {
+      } catch (_: Throwable) {
       }
     }
     bassBoost = null
@@ -130,26 +136,38 @@ class DspEngine private constructor(private val context: Context) {
 
   @Synchronized
   fun setEqGains(gains: FloatArray) {
-    require(gains.size == BAND_COUNT) { "EQ needs $BAND_COUNT bands" }
-    eqGains = gains.copyOf()
+    // Never throw across the bridge — pad/truncate to 10 bands instead.
+    val normalized = FloatArray(BAND_COUNT)
+    for (i in 0 until BAND_COUNT) {
+      normalized[i] = gains.getOrElse(i) { 0f }.coerceIn(-12f, 12f)
+    }
+    eqGains = normalized
     applyEq()
   }
 
   @Synchronized
   fun setSubBass(percent: Float) {
     subBassPercent = percent.coerceIn(0f, 100f)
-    bassBoost?.run {
-      setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
-      setEnabled(subBassPercent > 0f)
+    try {
+      bassBoost?.run {
+        setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
+        setEnabled(subBassPercent > 0f)
+      }
+    } catch (e: Throwable) {
+      Log.w(TAG, "setSubBass failed", e)
     }
   }
 
   @Synchronized
   fun setWidener(percent: Float) {
     widenerPercent = percent.coerceIn(0f, 100f)
-    virtualizer?.run {
-      setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
-      setEnabled(widenerPercent > 0f)
+    try {
+      virtualizer?.run {
+        setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
+        setEnabled(widenerPercent > 0f)
+      }
+    } catch (e: Throwable) {
+      Log.w(TAG, "setWidener failed", e)
     }
   }
 
@@ -176,7 +194,7 @@ class DspEngine private constructor(private val context: Context) {
         dp.setMbcByChannelIndex(ch, mbc)
       }
       applyEq()
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "Night Cinema toggle failed", e)
     }
   }
@@ -227,7 +245,7 @@ class DspEngine private constructor(private val context: Context) {
         dp.setMbcByChannelIndex(ch, mbc)
       }
       applyLimiter()
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "configureDynamics failed", e)
     }
   }
@@ -244,7 +262,7 @@ class DspEngine private constructor(private val context: Context) {
           dp.setPostEqBandByChannelIndex(ch, band, DynamicsProcessing.EqBand(true, BAND_CUTOFFS[band], gain))
         }
       }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "applyEq failed", e)
     }
   }
@@ -263,7 +281,7 @@ class DspEngine private constructor(private val context: Context) {
         limiter.setEnabled(true)
         dp.setLimiterByChannelIndex(ch, limiter)
       }
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "applyLimiter failed", e)
     }
   }
@@ -274,24 +292,36 @@ class DspEngine private constructor(private val context: Context) {
       val targetMb = (preAmpPercent / 100f * 600f + volumeBoostMb).coerceIn(0f, 1000f)
       lx.setTargetGain(targetMb.toInt())
       lx.setEnabled(targetMb > 0f)
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "applyLoudness failed", e)
     }
   }
 
   private fun applyAll() {
-    bassBoost?.run {
-      setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
-      setEnabled(subBassPercent > 0f)
+    try {
+      bassBoost?.run {
+        setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
+        setEnabled(subBassPercent > 0f)
+      }
+    } catch (e: Throwable) {
+      Log.w(TAG, "BassBoost apply failed", e)
     }
-    virtualizer?.run {
-      setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
-      setEnabled(widenerPercent > 0f)
+    try {
+      virtualizer?.run {
+        setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
+        setEnabled(widenerPercent > 0f)
+      }
+    } catch (e: Throwable) {
+      Log.w(TAG, "Virtualizer apply failed", e)
     }
-    applyLoudness()
-    applyEq()
-    applyLimiter()
-    dynamics?.setEnabled(true)
+    try {
+      applyLoudness()
+      applyEq()
+      applyLimiter()
+      dynamics?.setEnabled(true)
+    } catch (e: Throwable) {
+      Log.w(TAG, "Dynamics apply failed", e)
+    }
   }
 
   // endregion

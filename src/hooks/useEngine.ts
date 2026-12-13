@@ -134,7 +134,8 @@ export async function ensureVisualizer(): Promise<void> {
   if (btPlayer.isVisualizerRunning()) return;
   try {
     const perm = await btPlayer.requestRecordAudioPermission();
-    if ((perm as { granted?: boolean })?.granted !== false) {
+    // Explicit grant only — `undefined` must never slip through (§1).
+    if ((perm as { granted?: boolean })?.granted === true) {
       btPlayer.startVisualizer();
     }
   } catch {

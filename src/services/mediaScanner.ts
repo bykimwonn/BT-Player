@@ -2,11 +2,25 @@ import { Asset, AssetField, MediaType, Query, requestPermissionsAsync } from 'ex
 import { gatekeep, currentGatekeeperOpts, type LibraryTrack } from '../stores/libraryStore';
 import { useLibrary } from '../stores/libraryStore';
 
+/** Rip tags like `(MP3_160K)` / `(128kbps)` are download noise, not metadata. */
+const RIP_TAG =
+  /\s*\((?:MP3[\s_-]?\d{2,4}\s?K|\d{2,4}\s?(?:kbps|K)|V0|V2|320|128|192|256)\)/gi;
+
+export function stripRipTags(text: string): string {
+  let out = text;
+  let prev = '';
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(RIP_TAG, '');
+  }
+  return out.replace(/\s{2,}/g, ' ').trim() || text;
+}
+
 function parseName(filename: string): { title: string; artist: string } {
   const base = filename.replace(/\.[a-z0-9]+$/i, '');
   const dash = base.match(/^(.+?)\s+-\s+(.+)$/);
-  if (dash) return { artist: dash[1].trim(), title: dash[2].trim() };
-  return { artist: 'Unknown Artist', title: base };
+  if (dash) return { artist: dash[1].trim(), title: stripRipTags(dash[2].trim()) };
+  return { artist: 'Unknown Artist', title: stripRipTags(base) };
 }
 
 async function resolveUris(ids: string[]): Promise<Map<string, string>> {
@@ -96,7 +110,7 @@ export async function scanVideos(limit = 200): Promise<
       .map((m) => ({
         id: m.id,
         uri: uris.get(m.id) as string,
-        title: (m.filename ?? 'Video').replace(/\.[a-z0-9]+$/i, ''),
+        title: stripRipTags((m.filename ?? 'Video').replace(/\.[a-z0-9]+$/i, '')),
         durationMs: m.duration ?? 0,
       }));
   } catch {

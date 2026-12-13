@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -25,6 +26,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.common.util.UnstableApi
+import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -143,7 +145,7 @@ class BTPlaybackService : MediaSessionService() {
     val exo = ExoPlayer.Builder(this)
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(true)
-      .setWakeMode(C.WAKE_MODE_LOCAL)
+      .setWakeMode(C.WAKE_MODE_NETWORK)
       .build()
     exo.addListener(playerListener)
     player = exo
@@ -168,7 +170,12 @@ class BTPlaybackService : MediaSessionService() {
     mediaSession
 
   override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-    val notification = buildNotification(session) ?: return
+    val notification = try {
+      buildNotification(session)
+    } catch (e: Throwable) {
+      Log.w("BtPlayback", "notification build failed", e)
+      null
+    } ?: return
     if (startInForegroundRequired) {
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -248,7 +255,13 @@ class BTPlaybackService : MediaSessionService() {
   /** [itemsJson] is a JSON array of {id, uri, title, artist, durationMs}. */
   fun setQueue(itemsJson: String, startIndex: Int, startPositionMs: Double) {
     val p = player ?: return
-    val arr = JSONArray(itemsJson)
+    val arr = try {
+      JSONArray(itemsJson)
+    } catch (e: Throwable) {
+      Log.w("BtPlayback", "setQueue: malformed items JSON", e)
+      listener?.onMediaError("setQueue: malformed items JSON")
+      return
+    }
     val items = ArrayList<MediaItem>(arr.length())
     for (i in 0 until arr.length()) {
       val o = arr.getJSONObject(i)
@@ -258,7 +271,7 @@ class BTPlaybackService : MediaSessionService() {
         .build()
       items.add(
         MediaItem.Builder()
-          .setUri(o.getString("uri"))
+          .setUri(safeUri(o.getString("uri")))
           .setMediaId(o.optString("id", o.getString("uri")))
           .setMediaMetadata(meta)
           .build()
@@ -373,6 +386,20 @@ class BTPlaybackService : MediaSessionService() {
 
   // region internals
 
+  /**
+   * Filenames like `ANGATAFE (Clip officiel)(MP3_160K).mp3` must never reach
+   * Uri.parse unencoded. Scheme URIs (content://, file://, http…) pass through
+   * untouched; bare filesystem paths are encoded via Uri.fromFile.
+   */
+  private fun safeUri(raw: String): String {
+    return try {
+      if (raw.isEmpty() || raw.contains("://")) raw
+      else Uri.fromFile(java.io.File(raw)).toString()
+    } catch (_: Throwable) {
+      raw
+    }
+  }
+
   private fun applyCrossfade() {
     val p = player ?: return
     if (crossfadeMs <= 0 || !p.isPlaying) return
@@ -411,11 +438,17 @@ class BTPlaybackService : MediaSessionService() {
   }
 
   private fun emitState() {
-    listener?.onPlaybackState(getState())
+    try {
+      listener?.onPlaybackState(getState())
+    } catch (_: Throwable) {
+    }
   }
 
   private fun emitTrack() {
-    getCurrentTrack()?.let { listener?.onTrackChanged(it) }
+    try {
+      getCurrentTrack()?.let { listener?.onTrackChanged(it) }
+    } catch (_: Throwable) {
+    }
   }
 
   private fun notificationManager(): NotificationManager =
@@ -488,7 +521,7 @@ class BTPlaybackService : MediaSessionService() {
   companion object {
     const val CHANNEL_ID = "bt-player-playback"
     const val NOTIFICATION_ID = 0xB7B1
-    const val BT_PLAYER_SESSION_ID = "BtPlayerSession"
+    const val BT_PLAYER_SESSION_ID = "bt_player_core_session"
     const val TICK_MS = 250L
 
     @Volatile
