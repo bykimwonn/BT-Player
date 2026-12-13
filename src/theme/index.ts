@@ -3,7 +3,7 @@
  * Palette and type ramps are fixed by the master spec.
  */
 export const colors = {
-  bg: '#07080A',
+  bg: '#060709',
   surface: '#111318',
   surfaceRaised: '#1F242D',
   accent: '#FF6B00',
@@ -17,8 +17,8 @@ export const colors = {
   success: '#3DDC84',
   warn: '#FFC048',
   hairline: 'rgba(232, 236, 241, 0.08)',
-  glass: 'rgba(17, 19, 24, 0.72)',
-  glassBorder: 'rgba(232, 236, 241, 0.10)',
+  glass: 'rgba(22, 26, 34, 0.72)',
+  glassBorder: 'rgba(255, 255, 255, 0.08)',
 } as const;
 
 export const fonts = {

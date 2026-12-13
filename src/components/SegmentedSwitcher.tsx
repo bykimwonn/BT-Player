@@ -20,6 +20,7 @@ export function SegmentedSwitcher({ value, onChange }: Props) {
     progress.value = withSpring(index, { damping: 18, stiffness: 220, mass: 0.7 });
   }, [index, progress]);
 
+  // Spring-driven capsule that slides under the active label.
   const indicatorStyle = useAnimatedStyle(() => ({
     left: `${(progress.value * 100) / SEGMENTS.length}%`,
   }));
@@ -32,7 +33,7 @@ export function SegmentedSwitcher({ value, onChange }: Props) {
             <Text style={[styles.label, value === seg && styles.labelActive]}>{seg}</Text>
           </Pressable>
         ))}
-        <Animated.View style={[styles.indicator, indicatorStyle]} />
+        <Animated.View style={[styles.indicator, indicatorStyle]} pointerEvents="none" />
       </View>
     </View>
   );
@@ -57,12 +58,15 @@ const styles = StyleSheet.create({
     letterSpacing: 1.4,
     color: colors.textDim,
   },
-  labelActive: { color: colors.accent },
+  labelActive: { color: colors.accent, letterSpacing: 1.8 },
   indicator: {
     position: 'absolute',
-    bottom: 0,
+    top: 3,
+    bottom: 3,
     width: `${100 / SEGMENTS.length}%`,
-    height: 2,
-    backgroundColor: colors.cyan,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 107, 0, 0.55)',
   },
 });
