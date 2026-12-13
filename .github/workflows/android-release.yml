@@ -191,7 +191,10 @@ jobs:
                         logger.lifecycle("CFG-SIZE: " + fs.size() + " MLKIT: " + ml.collect { it.name })
                       }
                     } catch (Throwable e) {
-                      logger.lifecycle("CFG-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+                      def causes = []
+                      def cur = e
+                      while (cur != null) { causes << (cur.getClass().getSimpleName() + ": " + cur.message); cur = cur.cause }
+                      logger.lifecycle("CFG-ERR: " + causes.join(" <<< "))
                     }
                     try {
                       def ms = t.getClass().getMethods().findAll { (it.name.toLowerCase().contains("classpath") || it.name.toLowerCase().contains("libraries")) && it.parameterCount == 0 }
@@ -201,6 +204,9 @@ jobs:
                           def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
                           def mln = names.findAll { it.toLowerCase().contains("mlkit") }
                           logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
+                          if (mm.name == "getLibraries") {
+                            names.each { n -> logger.lifecycle("LIB: " + n) }
+                          }
                         } catch (Throwable e2) {
                           logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
                         }
