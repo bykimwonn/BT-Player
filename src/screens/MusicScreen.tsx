@@ -22,18 +22,20 @@ import { colors, fonts, radius } from '../theme';
 import { fmt } from '../components/WaveformScrubber';
 import { useYtm, type YtmPlaylist } from '../stores/ytmStore';
 import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from '../services/ytm';
+import { PlaylistArranger } from '../components/PlaylistArranger';
 
 type Props = {
   onOpenStage: () => void;
   onOpenDsp: () => void;
 };
 
-type Mode = 'ALL' | 'FAVORITES' | 'FOLDERS' | 'YTM';
+type Mode = 'ALL' | 'FAVORITES' | 'FOLDERS' | 'YTM' | 'PLAYLISTS';
 const MODES: { label: string; id: Mode }[] = [
   { label: 'ALL', id: 'ALL' },
   { label: 'FAVORITES', id: 'FAVORITES' },
   { label: 'FOLDERS', id: 'FOLDERS' },
   { label: 'YTM PLAYLISTS', id: 'YTM' },
+  { label: '\u2261 PLAYLISTS', id: 'PLAYLISTS' },
 ];
 
 /** MUSIC workspace — search, filter chips, A–Z rail, Smart Gatekeeper scan. */
@@ -283,7 +285,9 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
         </ScrollView>
       ) : null}
 
-      {scanState === 'scanning' && tracks.length === 0 ? (
+      {mode === 'PLAYLISTS' ? (
+        <PlaylistArranger />
+      ) : scanState === 'scanning' && tracks.length === 0 ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.accent} />
           <Text style={styles.centerText}>READING MEDIASTORE…</Text>

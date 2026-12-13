@@ -4,6 +4,7 @@ import { usePlayer, type QueueItem } from '../stores/playerStore';
 import { pushFft, updateKickAverage, getFft } from '../stores/fftStore';
 import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
 import { useVideo } from '../stores/videoStore';
+import { pushHistory, regenerateAutoFavorites } from '../stores/playlistStore';
 
 let engineStarted = false;
 
@@ -46,17 +47,36 @@ export function useEngineBootstrap(): void {
   }, []);
 }
 
+let prevTrack: { id: string; durationMs: number } | null = null;
+let lastPositionMs = 0;
+
 function subscribeAll(): () => void {
   const unsubs: { remove: () => void }[] = [];
 
   unsubs.push(
     btPlayer.onPlaybackState((state) => {
       usePlayer.getState().applyNativeState(state);
+      if (typeof state.positionMs === 'number' && state.positionMs >= 0) {
+        lastPositionMs = state.positionMs;
+      }
     })
   );
 
   unsubs.push(
     btPlayer.onTrackChanged((track) => {
+      // ENGINE 1: close out the previous track's telemetry (play_count +
+      // completion_rate from position vs duration) and remember it for the
+      // non-repeating smart shuffle.
+      if (prevTrack && prevTrack.id !== track.id) {
+        btPlayer
+          .trackRecord(prevTrack.id, lastPositionMs, prevTrack.durationMs)
+          .catch(() => {});
+      }
+      prevTrack = { id: track.id, durationMs: track.durationMs || 0 };
+      lastPositionMs = 0;
+      pushHistory(track.id);
+      // Midnight rollover check — only hits native when 24h stale.
+      void regenerateAutoFavorites().catch(() => {});
       usePlayer.getState().setCurrent(track);
     })
   );
