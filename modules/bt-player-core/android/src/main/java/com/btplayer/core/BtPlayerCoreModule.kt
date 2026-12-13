@@ -702,10 +702,11 @@ class BtPlayerCoreModule : Module() {
     try {
       val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
       try {
-        val ok = com.google.android.gms.tasks.Tasks.await(
+        // Task<Void>: await throws on failure (caught below -> "fail").
+        com.google.android.gms.tasks.Tasks.await(
           translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
         )
-        if (ok) "ok" else "fail"
+        "ok"
       } finally {
         translator.close()
       }
