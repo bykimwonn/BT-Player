@@ -217,6 +217,15 @@ jobs:
           {
             echo "=== mlkit files in cache AFTER build ==="
             find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -30
+            echo "=== aar sanity: size + first bytes ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR $(basename "$a") size=$(stat -c%s "$a") head=$(head -c 40 "$a" | tr -cd '[:print:]')"
+            done
+            echo "=== aar class contents (post-build) ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR: $(basename "$a")"
+              unzip -p "$a" classes.jar > /tmp/pcls.jar 2>/dev/null && unzip -l /tmp/pcls.jar | grep -E "Translation.class|LanguageIdentification.class|TranslatorOptions.class|DownloadConditions.class" || echo "(classes.jar unreadable)"
+            done
             echo "=== resolved mlkit classpath files ==="
             cat > /tmp/dumpcp.gradle <<'GRADLE'
           allprojects { proj ->
@@ -231,7 +240,10 @@ jobs:
                           if (f.name.contains("mlkit")) logger.lifecycle("MLCPE: " + f.name)
                         }
                       } catch (Throwable t) {
-                        logger.lifecycle("MLCPE-ERR: " + t.message)
+                        def causes = []
+                        def cur = t
+                        while (cur != null) { causes << (cur.getClass().getSimpleName() + ": " + cur.message); cur = cur.cause }
+                        logger.lifecycle("MLCPE-ERR: " + causes.join(" <- "))
                       }
                     }
                   }
@@ -242,7 +254,7 @@ jobs:
           GRADLE
             (cd "$GITHUB_WORKSPACE/android" && ./gradlew -I /tmp/dumpcp.gradle :bt-player-core:dumpMlkitCp 2>&1 | grep -E "^MLCPE" | head -20) || true
             echo "=== dependencyInsight translate (post-build) ==="
-            ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit:translate --configuration releaseCompileClasspath 2>&1 | head -25
+            (cd "$GITHUB_WORKSPACE/android" && ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit:translate --configuration releaseCompileClasspath 2>&1 | head -25) || true
           } > "$GITHUB_WORKSPACE/mlkit-forensics.txt" 2>&1 || true
           tr '\n' '|' < "$GITHUB_WORKSPACE/mlkit-forensics.txt" | head -c 3000 > "$GITHUB_WORKSPACE/mlkit-forensics.oneline"
           echo "::notice title=ML Kit post-build forensics::$(cat "$GITHUB_WORKSPACE/mlkit-forensics.oneline")"

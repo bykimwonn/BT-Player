@@ -679,7 +679,7 @@ class BtPlayerCoreModule : Module() {
     try {
       val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-      val f = java.io.File(base, "Lyrics", safe)
+      val f = java.io.File(java.io.File(base, "Lyrics"), safe)
       if (f.exists()) f.readText(Charsets.UTF_8) else ""
     } catch (t: Throwable) {
       ""
