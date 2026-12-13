@@ -181,14 +181,34 @@ jobs:
           allprojects { proj ->
             proj.afterEvaluate {
               proj.tasks.configureEach { t ->
-                if (t.getClass().getName().contains("KotlinCompile")) {
+                if (t.getClass().getName().contains("KotlinCompile") && t.project.path == ":bt-player-core") {
                   t.doFirst {
                     try {
-                      def files = t.classpath.files
-                      def ml = files.findAll { it.name.toLowerCase().contains("mlkit") }
-                      logger.lifecycle("KCP-SIZE: " + files.size() + " MLKIT: " + ml.collect { it.name })
-                      def sample = files.findAll { it.name.contains("translate") || it.name.contains("language-id") || it.name.contains("common-18") }
-                      sample.each { f -> logger.lifecycle("KCP-NAME: " + f.name + " exists=" + f.exists() + " len=" + f.length()) }
+                      def cfg = t.project.configurations.findByName("releaseCompileClasspath")
+                      if (cfg != null) {
+                        def fs = cfg.files
+                        def ml = fs.findAll { it.name.toLowerCase().contains("mlkit") }
+                        logger.lifecycle("CFG-SIZE: " + fs.size() + " MLKIT: " + ml.collect { it.name })
+                      }
+                    } catch (Throwable e) {
+                      logger.lifecycle("CFG-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+                    }
+                    try {
+                      def ms = t.getClass().getMethods().findAll { (it.name.toLowerCase().contains("classpath") || it.name.toLowerCase().contains("libraries")) && it.parameterCount == 0 }
+                      ms.each { mm ->
+                        try {
+                          def v = mm.invoke(t)
+                          if (v instanceof Iterable || v instanceof java.io.FileCollection) {
+                            def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
+                            def mln = names.findAll { it.toLowerCase().contains("mlkit") }
+                            logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
+                          } else {
+                            logger.lifecycle("KCP-M " + mm.name + " -> " + v)
+                          }
+                        } catch (Throwable e2) {
+                          logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
+                        }
+                      }
                     } catch (Throwable e) {
                       logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
                     }
