@@ -95,6 +95,14 @@ jobs:
           echo "--- gradle.properties ---"
           cat gradle.properties
 
+      - name: Add swap space (prevent OOM kills)
+        run: |
+          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: Build release APK
         working-directory: android
         timeout-minutes: 40
@@ -121,10 +129,14 @@ jobs:
           echo "assembleRelease OK"
 
       - name: Collect build failure diagnostics
-        if: failure()
+        if: always()
         env:
           GH_PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
+          if [ -f "$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk" ]; then
+            echo "APK present - build succeeded, nothing to collect"
+            exit 0
+          fi
           LOG="$RUNNER_TEMP/gradle.log"
           {
             echo "### Build diagnostics"
