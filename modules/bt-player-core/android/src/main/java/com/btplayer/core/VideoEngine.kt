@@ -133,12 +133,15 @@ object VideoEngine {
           .put("selected", group.isSelected)
         val arr = JSONArray()
         val mtg = group.mediaTrackGroup
+        val override = p.trackSelectionParameters.overrides[mtg]
+        val selectedIdx = override?.trackIndices?.firstOrNull() ?: 0
         for (ti in 0 until mtg.length) {
           val fmt = mtg.getFormat(ti)
           arr.put(
             JSONObject()
               .put("trackIndex", ti)
               .put("label", fmt.label ?: fmt.language ?: "Track ${ti + 1}")
+              .put("selected", ti == selectedIdx)
           )
         }
         o.put("tracks", arr)

@@ -136,7 +136,7 @@ export const btPlayer = {
       type: 'AUDIO' | 'TEXT' | 'VIDEO' | 'OTHER';
       name: string;
       selected: boolean;
-      tracks: Array<{ trackIndex: number; label: string }>;
+      tracks: Array<{ trackIndex: number; label: string; selected?: boolean }>;
     }>
   > => JSON.parse(await BtPlayerCore.videoTracks()),
   videoSelectAudio: (groupIndex: number, trackIndex: number): Promise<void> =>

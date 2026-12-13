@@ -258,6 +258,27 @@ export default function TheaterScreen() {
     }
   }, [bumpHud]);
 
+  // ENGINE 2: dual-audio (.mkv) track cycling with a transient HUD tag.
+  const flashRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cycleAudioTrack = useCallback(async () => {
+    try {
+      const groups = await btPlayer.videoTracks();
+      const audio = groups.find((g) => g.type === 'AUDIO');
+      if (!audio || audio.tracks.length < 2) {
+        setError('SINGLE AUDIO TRACK');
+      } else {
+        const cur = audio.tracks.findIndex((t) => t.selected);
+        const nextIdx = ((cur < 0 ? 0 : cur) + 1) % audio.tracks.length;
+        await btPlayer.videoSelectAudio(audio.groupIndex, audio.tracks[nextIdx].trackIndex);
+        setError(`AUDIO: ${audio.tracks[nextIdx].label.toUpperCase()}`);
+      }
+      if (flashRef.current) clearTimeout(flashRef.current);
+      flashRef.current = setTimeout(() => setError(null), 2200);
+    } catch {
+      /* track query unavailable */
+    }
+  }, []);
+
   const pickSpeed = useCallback(() => {
     const idx = SPEEDS.indexOf(rate);
     setRate(SPEEDS[(idx + 1) % SPEEDS.length]);
@@ -566,6 +587,9 @@ export default function TheaterScreen() {
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={() => void loadSubtitles()} hitSlop={10}>
               <Ionicons name="documents-outline" size={18} color={colors.text} />
+            </Pressable>
+            <Pressable style={styles.hudBtn} onPress={() => void cycleAudioTrack()} hitSlop={10}>
+              <Ionicons name="musical-notes-outline" size={18} color={colors.text} />
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={pickSpeed} hitSlop={10}>
               <Text style={styles.speedText}>{rate.toFixed(2)}×</Text>
