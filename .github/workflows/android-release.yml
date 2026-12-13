@@ -135,7 +135,24 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: "1"
         run: |
           status=0
+          (
+            i=0
+            while :; do
+              sleep 60
+              i=$((i+1))
+              cp "$RUNNER_TEMP/gradle.log" "$GITHUB_WORKSPACE/gradle-ci-failure.log" 2>/dev/null || continue
+              git -C "$GITHUB_WORKSPACE" config user.name "bt-player-ci" 2>/dev/null || true
+              git -C "$GITHUB_WORKSPACE" config user.email "ci@btplayer.local" 2>/dev/null || true
+              git -C "$GITHUB_WORKSPACE" checkout -B ci-debug-log >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" add -f gradle-ci-failure.log >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" commit -m "gradle log snapshot $i" >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" push origin ci-debug-log --force >/dev/null 2>&1 || true
+            done
+          ) &
+          HEARTBEAT=$!
           nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
+          kill "$HEARTBEAT" 2>/dev/null || true
+          wait "$HEARTBEAT" 2>/dev/null || true
           echo "gradle exit: $status"
           if [ "$status" -ne 0 ]; then
             exit "$status"
