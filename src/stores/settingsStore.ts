@@ -32,6 +32,8 @@ export type SettingsState = {
   excludeCallRecordings: boolean;
   excludeStatus: boolean;
   autoScanOnLaunch: boolean;
+
+  favorites: Record<string, true>;
   // dsp / eq
   activePreset: EQPresetId;
   customEq: number[]; // 10 gains, dB ±12
@@ -88,6 +90,7 @@ export const EQ_LABELS = ['31Hz', '62Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2k
 
 type SettingsActions = {
   set: <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => void;
+  toggleFavorite: (id: string) => void;
   applyPreset: (id: EQPresetId) => void;
   setCustomBand: (index: number, gain: number) => void;
 };
@@ -105,6 +108,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       excludeCallRecordings: true,
       excludeStatus: true,
       autoScanOnLaunch: true,
+      favorites: {},
 
       activePreset: 'musungo',
       customEq: [...DEFAULT_EQ.custom],
@@ -133,6 +137,13 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       reduceTransparency: false,
 
       set: (key, value) => set({ [key]: value } as Partial<SettingsState>),
+      toggleFavorite: (id) =>
+        set((st) => {
+          const favorites = { ...st.favorites };
+          if (favorites[id]) delete favorites[id];
+          else favorites[id] = true;
+          return { favorites };
+        }),
       applyPreset: (id) => {
         const knobs = PRESET_KNOBS[id];
         set({
@@ -153,7 +164,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       name: 'bt-settings',
       storage: createJSONStorage(() => mmkvStorage),
       partialize: (s) => {
-        const { set, applyPreset, setCustomBand, ...rest } = s;
+        const { set, applyPreset, setCustomBand, toggleFavorite, ...rest } = s;
         return rest;
       },
     }

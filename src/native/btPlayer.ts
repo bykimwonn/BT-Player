@@ -92,6 +92,9 @@ export const btPlayer = {
   // — devices / anti-kill —
   getOutputDevice: (): Promise<OutputDevice> => BtPlayerCore.getOutputDevice(),
   getAntiKillStatus: (): Promise<AntiKillStatus> => BtPlayerCore.getAntiKillStatus(),
+  // — library helpers (§3) —
+  getAssetFolders: (ids: string[]): Promise<Record<string, string>> => BtPlayerCore.getAssetFolders(ids),
+  getAlbumArt: (uri: string): Promise<string | null> => BtPlayerCore.getAlbumArt(uri),
   openBatteryOptimizationSettings: () => BtPlayerCore.openBatteryOptimizationSettings(),
   openNotificationSettings: () => BtPlayerCore.openNotificationSettings(),
   openAutostartSettings: () => BtPlayerCore.openAutostartSettings(),

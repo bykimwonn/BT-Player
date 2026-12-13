@@ -266,6 +266,77 @@ class BtPlayerCoreModule : Module() {
     // endregion
   }
 
+  // region library helpers
+
+  /**
+   * Batch folder lookup for the FOLDERS chip: maps MediaStore ids to their
+   * `RELATIVE_PATH` (e.g. `Music/`), chunked to stay under SQLite's bound
+   * parameter limit. Never rejects — resolves to an empty map on failure.
+   */
+  AsyncFunction("getAssetFolders") { ids: List<String>, promise: Promise ->
+    try {
+      val out = java.util.HashMap<String, String>()
+      val uri = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+      val projection = arrayOf(
+        android.provider.MediaStore.Audio.Media._ID,
+        android.provider.MediaStore.Audio.Media.RELATIVE_PATH
+      )
+      for (chunk in ids.chunked(800)) {
+        val safe = chunk.filter { it.isNotEmpty() && it.all { ch -> ch.isDigit() } }
+        if (safe.isEmpty()) continue
+        val selection = "${android.provider.MediaStore.Audio.Media._ID} IN (${safe.joinToString(",")})"
+        context.contentResolver.query(uri, projection, selection, null, null)?.use { c ->
+          val idIdx = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
+          val pathIdx = c.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.RELATIVE_PATH)
+          while (c.moveToNext()) {
+            val path = (c.getString(pathIdx) ?: "").trimEnd('/')
+            if (path.isNotEmpty()) out[c.getString(idIdx)] = path
+          }
+        }
+      }
+      promise.resolve(out)
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "getAssetFolders failed", t)
+      promise.resolve(java.util.HashMap<String, String>())
+    }
+  }
+
+  /**
+   * Embedded album art extractor: decodes the first `METADATA_KEY_CDTRACK`
+   * picture to `cacheDir/albumart/<hash>.jpg` and resolves its content URI.
+   * Resolves null when a file has no embedded picture — never throws.
+   */
+  AsyncFunction("getAlbumArt") { uriString: String, promise: Promise ->
+    try {
+      val retriever = android.media.MediaMetadataRetriever()
+      retriever.setDataSource(context, android.net.Uri.parse(uriString))
+      val picture = try {
+        retriever.embeddedPicture
+      } finally {
+        try {
+          retriever.release()
+        } catch (_: Throwable) {
+        }
+      }
+      if (picture == null || picture.isEmpty()) {
+        promise.resolve(null)
+        return@AsyncFunction
+      }
+      val dir = java.io.File(context.cacheDir, "albumart")
+      dir.mkdirs()
+      val file = java.io.File(dir, Integer.toHexString(uriString.hashCode()) + ".jpg")
+      if (!file.exists() || file.length() == 0L) {
+        file.writeBytes(picture)
+      }
+      promise.resolve(android.net.Uri.fromFile(file).toString())
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "getAlbumArt failed", t)
+      promise.resolve(null)
+    }
+  }
+
+  // endregion
+
   // region crash recovery
 
   /**
