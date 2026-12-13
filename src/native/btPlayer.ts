@@ -115,6 +115,66 @@ export const btPlayer = {
     BtPlayerCore.poolConfigure(dataMode, targetSize),
   poolSaveNow: (item: unknown): Promise<string> => BtPlayerCore.poolSaveNow(JSON.stringify(item)),
   poolKickRefill: (): Promise<void> => BtPlayerCore.poolKickRefill(),
+
+  // — Engine 2: universal FFmpeg video engine —
+  videoOpen: (uri: string, autoplay: boolean): Promise<void> => BtPlayerCore.videoOpen(uri, autoplay),
+  videoPlay: (): Promise<void> => BtPlayerCore.videoPlay(),
+  videoPause: (): Promise<void> => BtPlayerCore.videoPause(),
+  videoSeek: (ms: number): Promise<void> => BtPlayerCore.videoSeek(ms),
+  videoStop: (): Promise<void> => BtPlayerCore.videoStop(),
+  videoRelease: (): Promise<void> => BtPlayerCore.videoRelease(),
+  videoState: (): Promise<{ positionMs: number; durationMs: number; isPlaying: boolean; ended: boolean }> =>
+    BtPlayerCore.videoState(),
+  videoTracks: (): Promise<
+    Array<{
+      groupIndex: number;
+      type: 'AUDIO' | 'TEXT' | 'VIDEO' | 'OTHER';
+      name: string;
+      selected: boolean;
+      tracks: Array<{ trackIndex: number; label: string }>;
+    }>
+  > => BtPlayerCore.videoTracks(),
+  videoSelectAudio: (groupIndex: number, trackIndex: number): Promise<void> =>
+    BtPlayerCore.videoSelectAudio(groupIndex, trackIndex),
+
+  // — Engine 1: telemetry + daily auto-favorites —
+  trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>
+    BtPlayerCore.trackRecord(trackId, positionMs, durationMs),
+  dailyFavorites: (limit: number): Promise<
+    Array<{
+      trackId: string;
+      playCount: number;
+      finishes: number;
+      completionRate: number;
+      lastPlayed: number;
+      bucket: string;
+      score: number;
+    }>
+  > => BtPlayerCore.dailyFavorites(limit),
+
+  // — Engine 3/4: sidecar writes beside the original file —
+  saveSidecarFile: (parentUri: string, fileName: string, text: string): Promise<string> =>
+    BtPlayerCore.saveSidecarFile(parentUri, fileName, text),
+
+  // — Engine 5: OpenSubtitles hash + ambient identify capture —
+  osdbHash: (uri: string): Promise<string> => BtPlayerCore.osdbHash(uri),
+  identifyCaptureMic: (seconds: number): Promise<string> =>
+    BtPlayerCore.identifyCaptureMic(seconds),
+
+  // — Engine 4: ML Kit on-device translation + live voice captions —
+  translatePrepare: (source: string, target: string): Promise<string> =>
+    BtPlayerCore.translatePrepare(source, target),
+  translateText: (text: string, source: string, target: string): Promise<string> =>
+    BtPlayerCore.translateText(text, source, target),
+  translateDetect: (text: string): Promise<string> => BtPlayerCore.translateDetect(text),
+  liveTranslateStart: (source: string): Promise<string> =>
+    BtPlayerCore.liveTranslateStart(source),
+  liveTranslateStop: (): Promise<void> => BtPlayerCore.liveTranslateStop(),
+
+  // — Engine 6: floating mini-window —
+  setPiPContext: (active: boolean, w: number, h: number): Promise<void> =>
+    BtPlayerCore.setPiPContext(active, w, h),
+  enterPip: (): Promise<string> => BtPlayerCore.enterPip(),
   openBatteryOptimizationSettings: () => BtPlayerCore.openBatteryOptimizationSettings(),
   openNotificationSettings: () => BtPlayerCore.openNotificationSettings(),
   openAutostartSettings: () => BtPlayerCore.openAutostartSettings(),
@@ -146,4 +206,26 @@ export const btPlayer = {
     emitter.addListener('onPoolNeedsRefill', cb),
   onShareText: (cb: (e: { text: string }) => void): EventSubscription =>
     emitter.addListener('onShareText', cb),
+  onVideoState: (
+    cb: (e: {
+      type: 'state' | 'error';
+      positionMs?: number;
+      durationMs?: number;
+      isPlaying?: boolean;
+      ended?: boolean;
+      message?: string;
+      code?: string;
+    }) => void
+  ): EventSubscription => emitter.addListener('onVideoState', cb),
+  onPipAction: (
+    cb: (e: { action: 'rewind' | 'toggle' | 'next' }) => void
+  ): EventSubscription => emitter.addListener('onPipAction', cb),
+  onLiveCaption: (
+    cb: (e: {
+      type: 'caption' | 'unavailable' | 'error';
+      original?: string;
+      translated?: string;
+      message?: string;
+    }) => void
+  ): EventSubscription => emitter.addListener('onLiveCaption', cb),
 };

@@ -3,6 +3,10 @@ package com.btplayer.core
 import android.Manifest
 import android.content.ComponentName
 import android.util.Log
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.languageid.LanguageIdentification
+import com.google.mlkit.translate.TranslatorOptions
+import com.google.mlkit.translate.Translation
 import java.net.HttpURLConnection
 import java.net.URL
 import android.content.Context
@@ -51,7 +55,10 @@ class BtPlayerCoreModule : Module() {
       "onMusungoDevice",
       "onOutputDeviceChanged",
       "onShareText",
-      "onPoolNeedsRefill"
+      "onPoolNeedsRefill",
+      "onVideoState",
+      "onPipAction",
+      "onLiveCaption"
     )
 
     OnCreate {
@@ -69,6 +76,8 @@ class BtPlayerCoreModule : Module() {
         sendEvent("onPoolNeedsRefill", emptyMap())
       }
       RollingPool.start(context)
+      VideoEngine.listener = { m -> sendEvent("onVideoState", m) }
+      PiPHelper.actionListener = { a -> sendEvent("onPipAction", mapOf("action" to a)) }
     }
 
     OnDestroy {
@@ -266,7 +275,431 @@ class BtPlayerCoreModule : Module() {
 
     // endregion
 
-    // region share receiver
+    // region engines 2-6 (native)
+
+  private val telemetryStore by lazy { TelemetryStore(reactContext) }
+
+  // Live-caption state (ENGINE 4 Mode B)
+  private var speechRecognizer: android.speech.SpeechRecognizer? = null
+  private var liveTranslateActive = false
+  private var liveSourceLang = "en"
+
+  private fun mlkitOptions(source: String, target: String): TranslatorOptions {
+    val src = if (source.isBlank()) "en" else source
+    val tgt = if (target.isBlank()) "en" else target
+    return TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
+  }
+
+  private fun liveIntent(): Intent =
+    Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+      putExtra(
+        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+      )
+      putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, liveSourceLang)
+      putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+      putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+    }
+
+  private fun restartListening(delayMs: Long) {
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+      if (liveTranslateActive) {
+        try { speechRecognizer?.startListening(liveIntent()) } catch (_: Throwable) {}
+      }
+    }, delayMs)
+  }
+
+  private fun dispatchLive(original: String) {
+    if (original.isBlank()) return
+    try {
+      val translator = Translation.getClient(mlkitOptions(liveSourceLang, "en"))
+      translator.translate(original)
+        .addOnSuccessListener { translated ->
+          sendEvent(
+            "onLiveCaption",
+            mapOf("type" to "caption", "original" to original, "translated" to translated)
+          )
+          translator.close()
+        }
+        .addOnFailureListener {
+          sendEvent(
+            "onLiveCaption",
+            mapOf("type" to "caption", "original" to original, "translated" to "")
+          )
+          translator.close()
+        }
+    } catch (t: Throwable) {
+      sendEvent(
+        "onLiveCaption",
+        mapOf("type" to "caption", "original" to original, "translated" to "")
+      )
+    }
+  }
+
+  private val liveListener = object : android.speech.RecognitionListener {
+    override fun onPartialResults(partialResults: Bundle?) {
+      val list =
+        partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+      list?.firstOrNull()?.let { dispatchLive(it) }
+    }
+
+    override fun onResults(results: Bundle?) {
+      val list = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
+      list?.firstOrNull()?.let { dispatchLive(it) }
+      if (liveTranslateActive) restartListening(150)
+    }
+
+    override fun onError(error: Int) {
+      if (liveTranslateActive) restartListening(500)
+    }
+
+    override fun onReadyForSpeech(params: Bundle?) {}
+    override fun onBeginningOfSpeech() {}
+    override fun onRmsChanged(rmsdB: Float) {}
+    override fun onBufferReceived(buffer: ByteArray?) {}
+    override fun onEndOfSpeech() {}
+    override fun onEvent(eventType: Int, params: Bundle?) {}
+  }
+
+  private fun startLiveTranslate(source: String): String {
+    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
+      androidx.core.content.ContextCompat.checkSelfPermission(
+        reactContext, android.Manifest.permission.RECORD_AUDIO
+      )
+    if (!granted) return "denied"
+    liveSourceLang = if (source.isBlank()) "en" else source
+    reactContext.runOnUiThread {
+      try {
+        speechRecognizer?.destroy()
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(reactContext)) {
+          sendEvent("onLiveCaption", mapOf("type" to "unavailable"))
+          return@runOnUiThread
+        }
+        liveTranslateActive = true
+        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(reactContext)
+        speechRecognizer = r
+        r.setRecognitionListener(liveListener)
+        r.startListening(liveIntent())
+      } catch (t: Throwable) {
+        sendEvent(
+          "onLiveCaption",
+          mapOf("type" to "error", "message" to (t.message ?: "speech unavailable"))
+        )
+      }
+    }
+    return "ok"
+  }
+
+  private fun stopLiveTranslate(): String {
+    liveTranslateActive = false
+    reactContext.runOnUiThread {
+      try { speechRecognizer?.destroy() } catch (_: Throwable) {}
+      speechRecognizer = null
+    }
+    return "ok"
+  }
+
+  private fun writeSidecar(parentUri: String, fileName: String, text: String): String {
+    if (android.os.Build.VERSION.SDK_INT < 29) return ""
+    return try {
+      val cr = reactContext.contentResolver
+      var relative: String? = null
+      if (parentUri.startsWith("content://")) {
+        cr.query(
+          android.net.Uri.parse(parentUri),
+          arrayOf(android.provider.MediaStore.MediaColumns.RELATIVE_PATH),
+          null, null, null
+        )?.use { c ->
+          if (c.moveToFirst()) relative = c.getString(0)
+        }
+      } else {
+        val path = parentUri.removePrefix("file://")
+        for (root in listOf("/storage/emulated/0/", "/sdcard/")) {
+          if (path.startsWith(root)) {
+            relative = path.removePrefix(root)
+            break
+          }
+        }
+      }
+      val rel = relative ?: return ""
+      val values = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, rel)
+        put(
+          android.provider.MediaStore.MediaColumns.MIME_TYPE,
+          if (fileName.endsWith(".lrc")) "text/plain" else "application/x-subrip"
+        )
+        put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+      }
+      val out = cr.insert(
+        android.provider.MediaStore.Files.getContentUri(
+          android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY
+        ),
+        values
+      ) ?: return ""
+      val stream = cr.openOutputStream(out) ?: return ""
+      stream.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+      values.clear()
+      values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+      cr.update(out, values, null, null)
+      out.toString()
+    } catch (t: Throwable) {
+      Log.w("BTPModule", "sidecar save failed", t)
+      ""
+    }
+  }
+
+  private fun osdbHash(uriStr: String): String {
+    var channel: java.nio.channels.FileChannel? = null
+    var pfd: android.os.ParcelFileDescriptor? = null
+    return try {
+      val size: Long
+      if (uriStr.startsWith("content://")) {
+        pfd = reactContext.contentResolver
+          .openFileDescriptor(android.net.Uri.parse(uriStr), "r") ?: return ""
+        channel = java.io.FileInputStream(pfd.fileDescriptor).channel
+        size = pfd.statSize
+      } else {
+        val path = uriStr.removePrefix("file://")
+        channel = java.io.FileInputStream(path).channel
+        size = channel.size()
+      }
+      if (size <= 0) return ""
+      fun sumRegion(ch: java.nio.channels.FileChannel, pos: Long, len: Int): Long {
+        val buf = java.nio.ByteBuffer.allocate(len)
+          .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        ch.position(pos)
+        while (buf.hasRemaining()) {
+          if (ch.read(buf) < 0) break
+        }
+        buf.flip()
+        var sum = 0L
+        while (buf.remaining() >= 4) sum += buf.int.toLong() and 0xFFFFFFFFL
+        return sum
+      }
+      val ch = channel
+      var hash = sumRegion(ch, 0L, minOf(65536L, size).toInt())
+      hash += size
+      if (size > 65536L) hash += sumRegion(ch, size - 65536L, 65536)
+      val unsigned = if (hash < 0) {
+        java.math.BigInteger(java.math.BigInteger.ONE.shiftLeft(64))
+          .add(java.math.BigInteger.valueOf(hash))
+      } else {
+        java.math.BigInteger.valueOf(hash)
+      }
+      unsigned.toString()
+    } catch (t: Throwable) {
+      Log.w("BTPModule", "osdbHash failed", t)
+      ""
+    } finally {
+      try { channel?.close() } catch (_: Throwable) {}
+      try { pfd?.close() } catch (_: Throwable) {}
+    }
+  }
+
+  private fun wavHeader(rate: Int, dataLen: Int): ByteArray {
+    val h = java.io.ByteArrayOutputStream(44)
+    fun str(v: String) { h.write(v.toByteArray(Charsets.US_ASCII)) }
+    fun u32(v: Int) {
+      h.write(v and 0xff); h.write((v shr 8) and 0xff)
+      h.write((v shr 16) and 0xff); h.write((v shr 24) and 0xff)
+    }
+    fun u16(v: Int) { h.write(v and 0xff); h.write((v shr 8) and 0xff) }
+    str("RIFF"); u32(36 + dataLen); str("WAVE")
+    str("fmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
+    str("data"); u32(dataLen)
+    return h.toByteArray()
+  }
+
+  private fun captureIdentifyWav(seconds: Double): String {
+    val rate = 16000
+    val durMs = (seconds.coerceIn(3.0, 12.0) * 1000).toLong()
+    val minBuf = android.media.AudioRecord.getMinBufferSize(
+      rate,
+      android.media.AudioFormat.CHANNEL_IN_MONO,
+      android.media.AudioFormat.ENCODING_PCM_16BIT
+    )
+    if (minBuf <= 0) return ""
+    val rec = try {
+      android.media.AudioRecord(
+        android.media.MediaRecorder.AudioSource.MIC,
+        rate,
+        android.media.AudioFormat.CHANNEL_IN_MONO,
+        android.media.AudioFormat.ENCODING_PCM_16BIT,
+        maxOf(minBuf, 8192)
+      )
+    } catch (t: Throwable) { return "" }
+    if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) {
+      rec.release()
+      return ""
+    }
+    val totalSamples = (rate * durMs / 1000).toInt()
+    val outFile = java.io.File(reactContext.cacheDir, "identify_capture.wav")
+    var samplesRead = 0
+    try {
+      rec.startRecording()
+      java.io.FileOutputStream(outFile).use { fos ->
+        fos.write(ByteArray(44))
+        val buf = ByteArray(4096)
+        while (samplesRead < totalSamples) {
+          val want = minOf(buf.size, (totalSamples - samplesRead) * 2)
+          val n = rec.read(buf, 0, want)
+          if (n <= 0) break
+          fos.write(buf, 0, n)
+          samplesRead += n / 2
+        }
+      }
+      java.io.RandomAccessFile(outFile, "rw").use { raf ->
+        raf.seek(0)
+        raf.write(wavHeader(rate, samplesRead * 2))
+      }
+    } catch (t: Throwable) {
+      Log.w("BTPModule", "capture failed", t)
+      return ""
+    } finally {
+      try { rec.stop() } catch (_: Throwable) {}
+      rec.release()
+    }
+    return if (samplesRead > 0) outFile.absolutePath else ""
+  }
+
+  // ── ENGINE 6: floating mini-window ──
+  AsyncFunction("setPiPContext") { active: Boolean, w: Int, h: Int ->
+    PiPHelper.active = active
+    PiPHelper.aspectW = w.coerceIn(1, 64)
+    PiPHelper.aspectH = h.coerceIn(1, 64)
+    "ok"
+  }
+
+  AsyncFunction("enterPip") {
+    val act = currentActivity
+    if (act == null) {
+      "no-activity"
+    } else {
+      reactContext.runOnUiThread { PiPHelper.maybeEnter(act) }
+      "ok"
+    }
+  }
+
+  // ── ENGINE 2: universal FFmpeg video engine ──
+  AsyncFunction("videoOpen") { uri: String, autoplay: Boolean ->
+    VideoEngine.open(reactContext, uri, autoplay)
+    "ok"
+  }
+
+  AsyncFunction("videoPlay") {
+    VideoEngine.play()
+    "ok"
+  }
+
+  AsyncFunction("videoPause") {
+    VideoEngine.pause()
+    "ok"
+  }
+
+  AsyncFunction("videoSeek") { ms: Double ->
+    VideoEngine.seek(ms.toLong())
+    "ok"
+  }
+
+  AsyncFunction("videoStop") {
+    VideoEngine.stop()
+    "ok"
+  }
+
+  AsyncFunction("videoRelease") {
+    VideoEngine.release()
+    "ok"
+  }
+
+  AsyncFunction("videoState") { VideoEngine.stateJson() }
+
+  AsyncFunction("videoTracks") { VideoEngine.tracksJson() }
+
+  AsyncFunction("videoSelectAudio") { g: Double, t: Double ->
+    VideoEngine.selectAudioTrack(g.toInt(), t.toInt())
+    "ok"
+  }
+
+  // ── ENGINE 1: play telemetry + daily auto-favorites ──
+  AsyncFunction("trackRecord") { trackId: String, positionMs: Double, durationMs: Double ->
+    telemetryStore.record(trackId, positionMs.toLong(), durationMs.toLong())
+    "ok"
+  }
+
+  AsyncFunction("dailyFavorites") { limit: Double -> telemetryStore.favorites(limit.toInt()) }
+
+  // ── ENGINE 3/4: .lrc / .srt sidecar writes beside the original file ──
+  AsyncFunction("saveSidecarFile") { parentUri: String, fileName: String, text: String ->
+    writeSidecar(parentUri, fileName, text)
+  }
+
+  // ── ENGINE 5: OpenSubtitles 64-bit hash + ambient identification capture ──
+  AsyncFunction("osdbHash") { uri: String -> osdbHash(uri) }
+
+  AsyncFunction("identifyCaptureMic") { seconds: Double ->
+    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
+      androidx.core.content.ContextCompat.checkSelfPermission(
+        reactContext, android.Manifest.permission.RECORD_AUDIO
+      )
+    if (granted) captureIdentifyWav(seconds) else "denied"
+  }
+
+  // ── ENGINE 4: ML Kit on-device translation ──
+  AsyncFunction("translatePrepare") { source: String, target: String ->
+    try {
+      val translator = Translation.getClient(mlkitOptions(source, target))
+      try {
+        val ok = com.google.android.gms.tasks.Tasks.await(
+          translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+        )
+        if (ok) "ok" else "fail"
+      } finally {
+        translator.close()
+      }
+    } catch (t: Throwable) {
+      "fail"
+    }
+  }
+
+  AsyncFunction("translateText") { text: String, source: String, target: String ->
+    try {
+      val translator = Translation.getClient(mlkitOptions(source, target))
+      try {
+        com.google.android.gms.tasks.Tasks.await(translator.translate(text))
+      } finally {
+        translator.close()
+      }
+    } catch (t: Throwable) {
+      ""
+    }
+  }
+
+  AsyncFunction("translateDetect") { text: String ->
+    try {
+      val id = LanguageIdentification.getClient()
+      try {
+        com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
+      } finally {
+        id.close()
+      }
+    } catch (t: Throwable) {
+      "und"
+    }
+  }
+
+  AsyncFunction("liveTranslateStart") { source: String -> startLiveTranslate(source) }
+
+  AsyncFunction("liveTranslateStop") { stopLiveTranslate() }
+
+  // ── ENGINE 2/6 surface: native FFmpeg video view hosted in React Native ──
+  View(BtVideoView::class) {
+    Prop("active") { view: BtVideoView, active: Boolean -> view.bind(active) }
+  }
+
+  // endregion
+
+  // region share receiver
 
     AsyncFunction<String?>("getSharedText") { pendingShareText }
 
