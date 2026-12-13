@@ -64,7 +64,7 @@ object VideoEngine {
         "positionMs" to p.currentPosition,
         "durationMs" to p.duration.coerceAtLeast(0L),
         "isPlaying" to p.isPlaying,
-        "ended" to p.playbackState == Player.STATE_ENDED
+        "ended" to (p.playbackState == Player.STATE_ENDED)
       )
     )
   }

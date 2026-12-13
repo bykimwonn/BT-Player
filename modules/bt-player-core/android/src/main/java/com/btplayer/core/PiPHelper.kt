@@ -51,7 +51,7 @@ object PiPHelper {
     }
     return listOf(
       android.app.RemoteAction(
-        Icon.createWithResource(activity, android.R.drawable.ic_media_rewind),
+        Icon.createWithResource(activity, android.R.drawable.ic_media_rew),
         "Rewind 10s", "Rewind 10 seconds", pending("rewind", 101)
       ),
       android.app.RemoteAction(

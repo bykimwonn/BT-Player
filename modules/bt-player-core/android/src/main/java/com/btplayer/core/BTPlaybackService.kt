@@ -156,11 +156,13 @@ class BTPlaybackService : MediaSessionService() {
     // Module 2: 500 MB SimpleCache — http(s) sources are cached for offline
     // replay; local content/file sources bypass the cache (never copied in).
     val mediaCache = try {
-      sharedCache ?: SimpleCache(
-        File(cacheDir, "bt_media_cache"),
-        LeastRecentlyUsedCacheEvictor(500L * 1024L * 1024L),
-        StandaloneDatabaseProvider(this)
-      ).also { sharedCache = it }
+      synchronized(BTPlaybackService::class.java) {
+        sharedCache ?: SimpleCache(
+          File(cacheDir, "bt_media_cache"),
+          LeastRecentlyUsedCacheEvictor(500L * 1024L * 1024L),
+          StandaloneDatabaseProvider(this)
+        ).also { sharedCache = it }
+      }
     } catch (t: Throwable) {
       Log.w("BtPlayback", "media cache unavailable", t)
       null
@@ -574,7 +576,7 @@ class BTPlaybackService : MediaSessionService() {
  * so local files are never copied into (and never evict) the cache.
  */
 @UnstableApi
-private class HybridMediaSourceFactory(
+internal class HybridMediaSourceFactory(
   private val context: Context,
   private val cache: androidx.media3.datasource.cache.Cache,
 ) : MediaSource.Factory {
@@ -601,4 +603,23 @@ private class HybridMediaSourceFactory(
   override fun setDrmSessionManagerProvider(p0: DrmSessionManagerProvider): MediaSource.Factory = this
 
   override fun setLoadErrorHandlingPolicy(p0: LoadErrorHandlingPolicy): MediaSource.Factory = this
+
+  companion object {
+    /** VideoEngine entry point — shares the service's 500 MB cache when present. */
+    fun create(context: Context): HybridMediaSourceFactory {
+      val shared = synchronized(BTPlaybackService::class.java) {
+        BTPlaybackService.sharedCache ?: run {
+          val dir = java.io.File(context.cacheDir, "bt_media_cache")
+          val fresh = androidx.media3.datasource.cache.SimpleCache(
+            dir,
+            androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(500L * 1024L * 1024L),
+            androidx.media3.database.StandaloneDatabaseProvider(context)
+          )
+          BTPlaybackService.sharedCache = fresh
+          fresh
+        }
+      }
+      return HybridMediaSourceFactory(context, shared)
+    }
+  }
 }

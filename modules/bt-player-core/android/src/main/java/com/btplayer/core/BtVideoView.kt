@@ -12,7 +12,7 @@ import android.util.Log
 import android.widget.FrameLayout
 import androidx.media3.ui.PlayerView
 import expo.modules.kotlin.AppContext
-import expo.modules.kotlin.view.ExpoView
+import expo.modules.kotlin.views.ExpoView
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
