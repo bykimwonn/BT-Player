@@ -26,6 +26,7 @@ import { File } from 'expo-file-system';
 import { useVideo } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
 import { btPlayer } from '../native/btPlayer';
+import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { enterGhostMode, exitGhostMode } from '../hooks/useEngine';
 import { parseSubtitles, type Cue } from '../services/subtitles';
 import { colors, fonts, radius } from '../theme';
@@ -65,7 +66,7 @@ export default function TheaterScreen() {
   const [scrubShown, setScrubShown] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
   const [subtitleSync, setSubtitleSync] = useState(useSettings.getState().subtitleSyncSec);
-  const [pip, setPip] = useState(false);
+
   const [error, setError] = useState<string | null>(null);
 
   const videoRef = useRef<React.ComponentRef<typeof VideoView>>(null);
@@ -192,19 +193,40 @@ export default function TheaterScreen() {
     [subtitleSync, setSetting, bumpHud]
   );
 
+  // ENGINE 6: native activity PiP — RemoteActions (rewind/toggle/next) + auto
+  // enter via onUserLeaveHint when Home is pressed during playback.
   const togglePip = useCallback(async () => {
     try {
-      if (pip) {
-        await videoRef.current?.stopPictureInPicture();
-        setPip(false);
-      } else {
-        await videoRef.current?.startPictureInPicture();
-        setPip(true);
-      }
+      const res = await btPlayer.enterPip();
+      if (res !== 'ok') setError('PIP UNAVAILABLE');
     } catch {
       setError('PIP UNAVAILABLE');
     }
-  }, [pip]);
+  }, []);
+
+  useEffect(() => {
+    setPipOwner('theater');
+    void btPlayer.setPiPContext(!ghostActive && player.playing, 16, 9);
+    const playingSub = player.addListener('playingChange', () => {
+      void btPlayer.setPiPContext(!ghostActive && player.playing, 16, 9);
+    });
+    const pipSub = btPlayer.onPipAction((e) => {
+      if (getPipOwner() !== 'theater') return;
+      if (e.action === 'toggle') {
+        if (player.playing) player.pause();
+        else player.play();
+      } else if (e.action === 'rewind') {
+        player.seekBy(-10000);
+      }
+      // 'next' — the gesture theater plays one item; no queue to advance.
+    });
+    return () => {
+      playingSub.remove();
+      pipSub.remove();
+      void btPlayer.setPiPContext(false, 16, 9);
+      if (getPipOwner() === 'theater') setPipOwner(null);
+    };
+  }, [player, ghostActive]);
 
   // — gesture shared values —
   const brightnessBase = useSharedValue(0.5);
@@ -386,8 +408,6 @@ export default function TheaterScreen() {
               contentFit={contentFit}
               surfaceType="textureView"
               allowsPictureInPicture
-              onPictureInPictureStart={() => setPip(true)}
-              onPictureInPictureStop={() => setPip(false)}
             />
           </Animated.View>
 
@@ -449,7 +469,7 @@ export default function TheaterScreen() {
               {item.title}
             </Text>
             <Pressable style={styles.hudBtn} onPress={() => void togglePip()} hitSlop={10}>
-              <Ionicons name={pip ? 'contract' : 'pie-chart-outline'} size={18} color={colors.text} />
+              <Ionicons name="pie-chart-outline" size={18} color={colors.text} />
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={() => void loadSubtitles()} hitSlop={10}>
               <Ionicons name="documents-outline" size={18} color={colors.text} />

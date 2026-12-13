@@ -47,6 +47,16 @@ export function useEngineBootstrap(): void {
   }, []);
 }
 
+// ENGINE 6: which surface owns the floating mini-window (theater vs feed)
+// so onPipAction remote buttons only drive ONE player.
+let pipOwner: 'theater' | 'feed' | null = null;
+export function setPipOwner(owner: 'theater' | 'feed' | null): void {
+  pipOwner = owner;
+}
+export function getPipOwner(): 'theater' | 'feed' | null {
+  return pipOwner;
+}
+
 let prevTrack: { id: string; durationMs: number } | null = null;
 let lastPositionMs = 0;
 

@@ -10,6 +10,7 @@ import { useSettings } from '../stores/settingsStore';
 import { resolveFeed, fetchTopic } from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
+import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -250,6 +251,7 @@ export function FeedScreen() {
                   pinned={!!pinnedMap[item.id]}
                   onTogglePin={() => togglePin(item.id)}
                   offline
+                  onNext={() => onPageSelected(Math.min(page + 1, shownItems.length - 1))}
                 />
               </View>
             ))}
@@ -466,6 +468,7 @@ export function FeedScreen() {
               onTogglePin={() => togglePin(item.id)}
               onSave={() => saveNow(item)}
               offline={false}
+              onNext={() => onPageSelected(Math.min(page + 1, shownItems.length - 1))}
             />
           </View>
         ))}
@@ -602,6 +605,7 @@ function FeedPlayer({
   onTogglePin,
   onSave,
   offline,
+  onNext,
 }: {
   item: FeedItem;
   active: boolean;
@@ -611,6 +615,7 @@ function FeedPlayer({
   onTogglePin: () => void;
   onSave?: () => void;
   offline: boolean;
+  onNext?: () => void;
 }) {
   const player = useVideoPlayer(active ? item.uri : null, (p) => {
     p.loop = true;
@@ -648,6 +653,34 @@ function FeedPlayer({
     }, 1000);
     return () => clearInterval(iv);
   }, [active, item.id, item.durationMs, player, onWatched, currentIndex]);
+
+  // ENGINE 6: 9:16 reels → floating mini-window on Home/app-switch; the
+  // native RemoteActions (rewind/toggle/next) drive THIS player while owned.
+  useEffect(() => {
+    if (!active) return;
+    setPipOwner('feed');
+    void btPlayer.setPiPContext(player.playing, 9, 16);
+    const playingSub = player.addListener('playingChange', () => {
+      void btPlayer.setPiPContext(player.playing, 9, 16);
+    });
+    const pipSub = btPlayer.onPipAction((e) => {
+      if (getPipOwner() !== 'feed' || !active) return;
+      if (e.action === 'toggle') {
+        if (player.playing) player.pause();
+        else player.play();
+      } else if (e.action === 'rewind') {
+        player.seekBy(-10000);
+      } else if (e.action === 'next') {
+        onNext?.();
+      }
+    });
+    return () => {
+      playingSub.remove();
+      pipSub.remove();
+      void btPlayer.setPiPContext(false, 9, 16);
+      if (getPipOwner() === 'feed') setPipOwner(null);
+    };
+  }, [active, player, onNext]);
 
   const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be') || item.uri.includes('tiktok.com');
 
@@ -699,6 +732,10 @@ function FeedPlayer({
         >
           <Ionicons name="headset-outline" size={17} color={colors.cyan} />
           <Text style={styles.floatText}>GHOST</Text>
+        </Pressable>
+        <Pressable style={styles.floatBtn} onPress={() => void btPlayer.enterPip()}>
+          <Ionicons name="pie-chart-outline" size={17} color={colors.accent} />
+          <Text style={styles.floatText}>PiP</Text>
         </Pressable>
       </View>
     </Animated.View>
