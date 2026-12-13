@@ -11,6 +11,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.FrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.AspectRatioFrameLayout
 import expo.modules.kotlin.AppContext
 import expo.modules.kotlin.views.ExpoView
 
@@ -38,7 +39,7 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
   fun setFit(fit: String) {
     try {
       playerView.resizeMode =
-        if (fit == "cover") PlayerView.RESIZE_MODE_ZOOM else PlayerView.RESIZE_MODE_FIT
+        if (fit == "cover") AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
     } catch (t: Throwable) {
       Log.w("BtVideoView", "setFit failed", t)
     }
