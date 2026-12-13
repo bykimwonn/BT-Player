@@ -205,7 +205,29 @@ jobs:
                           def mln = names.findAll { it.toLowerCase().contains("mlkit") }
                           logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
                           if (mm.name == "getLibraries") {
-                            names.each { n -> logger.lifecycle("LIB: " + n) }
+                            v.each { f ->
+                              if (f instanceof java.io.File && (f.name.startsWith("translate-") || f.name.startsWith("language-id-") || f.name.startsWith("common-18"))) {
+                                def z = null
+                                try {
+                                  z = new java.util.zip.ZipFile(f)
+                                  def cnt = 0
+                                  def sample = []
+                                  def en = z.entries()
+                                  while (en.hasMoreElements()) {
+                                    def e = en.nextElement()
+                                    if (!e.isDirectory()) {
+                                      cnt++
+                                      if (e.name.contains("mlkit") && sample.size() < 6) sample << e.name + ":" + e.size
+                                    }
+                                  }
+                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " entries=" + cnt + " mlkitSample=" + sample)
+                                } catch (Throwable ze) {
+                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " ZIPERR=" + ze.getClass().getSimpleName() + ": " + ze.message)
+                                } finally {
+                                  try { z?.close() } catch (Throwable ignore) {}
+                                }
+                              }
+                            }
                           }
                         } catch (Throwable e2) {
                           logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
