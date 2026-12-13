@@ -91,6 +91,20 @@ jobs:
           set_prop kotlin.compiler.execution.strategy in-process
           echo "--- gradle.properties ---"
           cat gradle.properties
+          grep -a '^expo.inlineModules' gradle.properties | od -c | head -3 > "$RUNNER_TEMP/prop-od.txt" || true
+          cd "$GITHUB_WORKSPACE"
+          python3 - node_modules/expo-modules-autolinking/build/commands/mirrorKotlinInlineModulesCommand.js <<'PY' || true
+          import sys
+          p = sys.argv[1]
+          s = open(p).read()
+          old = "const watchedDirectories = JSON.parse(watchedDirectoriesSerialized);"
+          new = 'console.error("WD_ARG=" + JSON.stringify(watchedDirectoriesSerialized)); const watchedDirectories = JSON.parse(watchedDirectoriesSerialized);'
+          if old in s:
+              open(p, "w").write(s.replace(old, new, 1))
+              print("probe patched")
+          else:
+              print("probe pattern not found")
+          PY
 
       - name: Build release APK
         working-directory: android
@@ -105,8 +119,12 @@ jobs:
             ERRORS=$(
               {
                 grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16
+                echo '~~~~ WD_ARG ~~~~'
+                grep -o 'WD_ARG=.*' "$RUNNER_TEMP/gradle.log" | head -2
+                echo '~~~~ PROP_OD ~~~~'
+                cat "$RUNNER_TEMP/prop-od.txt" 2>/dev/null
                 echo '~~~~ log tail ~~~~'
-                tail -45 "$RUNNER_TEMP/gradle.log"
+                tail -35 "$RUNNER_TEMP/gradle.log"
               } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
             )
             if [ -z "$ERRORS" ]; then
