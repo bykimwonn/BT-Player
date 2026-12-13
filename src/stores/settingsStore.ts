@@ -60,6 +60,8 @@ export type SettingsState = {
   // feed
   streamResolverUrl: string;
   auddToken: string; // ENGINE 5: AudD API key for 1-tap IDENTIFY (empty = anonymous)
+  translateEnabled: boolean; // ENGINE 4: TRANSLATE → EN toggle on HUD / feed
+  subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
   feedTopic: string;
   prebufferCount: number; // default 2
   // vault
@@ -143,6 +145,8 @@ export const useSettings = create<SettingsState & SettingsActions>()(
 
       streamResolverUrl: '',
       auddToken: '',
+      translateEnabled: false,
+      subtitleTargetLang: 'en',
       feedTopic: 'For You',
       prebufferCount: 2,
 

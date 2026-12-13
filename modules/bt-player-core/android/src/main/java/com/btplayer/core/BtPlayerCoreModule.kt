@@ -634,6 +634,33 @@ class BtPlayerCoreModule : Module() {
     writeSidecar(parentUri, fileName, text)
   }
 
+  // ── ENGINE 3: permanent offline lyrics cache (Android/media/<pkg>/Lyrics) ──
+  AsyncFunction("saveAppFile") { fileName: String, text: String ->
+    try {
+      val base = reactContext.getExternalMediaDir(null) ?: reactContext.filesDir
+      val dir = java.io.File(base, "Lyrics")
+      if (!dir.exists()) dir.mkdirs()
+      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      val f = java.io.File(dir, safe)
+      f.writeText(text, Charsets.UTF_8)
+      f.absolutePath
+    } catch (t: Throwable) {
+      Log.w("BTPModule", "saveAppFile failed", t)
+      ""
+    }
+  }
+
+  AsyncFunction("readAppFile") { fileName: String ->
+    try {
+      val base = reactContext.getExternalMediaDir(null) ?: reactContext.filesDir
+      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      val f = java.io.File(base, "Lyrics", safe)
+      if (f.exists()) f.readText(Charsets.UTF_8) else ""
+    } catch (t: Throwable) {
+      ""
+    }
+  }
+
   // ── ENGINE 5: OpenSubtitles 64-bit hash + ambient identification capture ──
   AsyncFunction("osdbHash") { uri: String -> osdbHash(uri) }
 

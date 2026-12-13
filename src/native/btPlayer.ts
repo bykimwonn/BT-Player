@@ -156,6 +156,11 @@ export const btPlayer = {
   saveSidecarFile: (parentUri: string, fileName: string, text: string): Promise<string> =>
     BtPlayerCore.saveSidecarFile(parentUri, fileName, text),
 
+  // — Engine 3: permanent offline lyrics cache —
+  saveAppFile: (fileName: string, text: string): Promise<string> =>
+    BtPlayerCore.saveAppFile(fileName, text),
+  readAppFile: (fileName: string): Promise<string> => BtPlayerCore.readAppFile(fileName),
+
   // — Engine 5: OpenSubtitles hash + ambient identify capture —
   osdbHash: (uri: string): Promise<string> => BtPlayerCore.osdbHash(uri),
   identifyCaptureMic: (seconds: number): Promise<string> =>

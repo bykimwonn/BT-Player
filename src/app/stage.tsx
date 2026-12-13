@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
@@ -9,6 +9,7 @@ import { StageVisualizer } from '../visualizer/StageVisualizer';
 import { WaveformScrubber } from '../components/WaveformScrubber';
 import { RotaryKnob } from '../components/RotaryKnob';
 import { usePlayer } from '../stores/playerStore';
+import { getLyrics, activeLineIndex, type LyricsPayload } from '../services/lyrics';
 import { useSettings } from '../stores/settingsStore';
 import { btPlayer } from '../native/btPlayer';
 import { ensureVisualizer } from '../hooks/useEngine';
@@ -22,6 +23,49 @@ export default function StageScreen() {
   const router = useRouter();
   const { current, playing, positionMs, durationMs, shuffle, repeatMode, sleepRemainingMs, abLoopA, abLoopB } =
     usePlayer();
+  // ENGINE 3: LYRICS karaoke panel (LRCLIB / sibling .lrc / offline cache)
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const lyricsScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const trackKey = current?.id ?? '';
+
+  useEffect(() => {
+    if (!lyricsOpen || !current?.id) {
+      setLyrics(null);
+      return;
+    }
+    let alive = true;
+    setLyricsLoading(true);
+    void getLyrics({
+      id: current.id,
+      uri: current.uri ?? '',
+      title: current.title ?? '',
+      artist: current.artist ?? '',
+      durationMs: current.durationMs || durationMs || 0,
+    })
+      .then((res) => {
+        if (alive) setLyrics(res);
+      })
+      .catch(() => {
+        if (alive) setLyrics(null);
+      })
+      .finally(() => {
+        if (alive) setLyricsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lyricsOpen, trackKey]);
+
+  const lyricIdx = lyrics ? activeLineIndex(lyrics.lines, positionMs) : -1;
+
+  useEffect(() => {
+    if (!lyricsOpen || lyricIdx < 0) return;
+    const y = Math.max(0, lyricIdx * 34 - 70);
+    lyricsScrollRef.current?.scrollTo({ y, animated: true });
+  }, [lyricIdx, lyricsOpen]);
   const preset = useSettings((s) => s.activePreset);
   const volume = useSettings((s) => s.volumePercent);
   const setSetting = useSettings((s) => s.set);
@@ -57,12 +101,62 @@ export default function StageScreen() {
               <Text style={styles.musungoText}>MUSUNGO DSP TUNED</Text>
             </Animated.View>
           ) : null}
+          <Pressable
+            style={[styles.iconBtn, lyricsOpen && styles.iconBtnOn]}
+            onPress={() => setLyricsOpen((v) => !v)}
+            hitSlop={10}
+          >
+            <Ionicons
+              name="text"
+              size={18}
+              color={lyricsOpen ? colors.accent : colors.textDim}
+            />
+          </Pressable>
           <Pressable style={styles.iconBtn} onPress={() => router.push('/dsp')} hitSlop={10}>
             <Ionicons name="options-outline" size={19} color={colors.cyan} />
           </Pressable>
         </Animated.View>
 
-        <View style={styles.spacer} />
+        {lyricsOpen ? (
+          <Animated.View entering={FadeIn.duration(220)} style={styles.lyricsPanel}>
+            {lyricsLoading ? (
+              <Text style={styles.lyricsStatus}>FETCHING LYRICS…</Text>
+            ) : !lyrics || lyrics.lines.length === 0 ? (
+              <Text style={styles.lyricsStatus}>NO SYNCED LYRICS FOUND</Text>
+            ) : (
+              <ScrollView
+                ref={lyricsScrollRef}
+                style={styles.lyricsScroll}
+                contentContainerStyle={styles.lyricsContent}
+                showsVerticalScrollIndicator={false}
+              >
+                {lyrics.lines.map((ln, i) => {
+                  const active = i === lyricIdx;
+                  return (
+                    <Pressable
+                      key={`${ln.timeMs}-${i}`}
+                      style={styles.lyricsLine}
+                      onPress={() => btPlayer.seekTo(ln.timeMs)}
+                    >
+                      <Text
+                        style={[styles.lyricsText, active && styles.lyricsTextActive]}
+                        numberOfLines={2}
+                      >
+                        {ln.text}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <View style={{ height: 120 }} />
+              </ScrollView>
+            )}
+            <Text style={styles.lyricsSource}>
+              {lyrics ? `${lyrics.source.toUpperCase()} · TAP LINE TO SEEK` : 'LRCLIB · OFFLINE CACHE'}
+            </Text>
+          </Animated.View>
+        ) : (
+          <View style={styles.spacer} />
+        )}
 
         {/* transport + waveform */}
         <Animated.View entering={FadeInDownSafe()} exiting={FadeOut} style={styles.deck}>
@@ -258,4 +352,59 @@ const styles = StyleSheet.create({
   },
   sleepItem: { paddingHorizontal: 16, paddingVertical: 8 },
   sleepItemText: { fontFamily: fonts.mono, fontSize: 11, color: colors.text },
+
+  iconBtnOn: {
+    backgroundColor: 'rgba(255,107,0,0.16)',
+    borderColor: 'rgba(255,107,0,0.45)',
+  },
+  lyricsPanel: {
+    marginHorizontal: 16,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(10,12,16,0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+    maxHeight: 240,
+    overflow: 'hidden',
+  },
+  lyricsScroll: { flexGrow: 0 },
+  lyricsContent: { paddingTop: 12, paddingBottom: 4 },
+  lyricsLine: {
+    height: 34,
+    justifyContent: 'center',
+    paddingHorizontal: 18,
+  },
+  lyricsText: {
+    color: colors.textDim,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  lyricsTextActive: {
+    color: '#FF6B00',
+    fontFamily: fonts.bodyBold,
+    fontSize: 16,
+    textShadowColor: 'rgba(255,107,0,0.55)',
+    textShadowRadius: 10,
+    textShadowOffset: { width: 0, height: 0 },
+  },
+  lyricsStatus: {
+    color: colors.textFaint,
+    fontFamily: fonts.monoRegular,
+    fontSize: 11,
+    letterSpacing: 1.4,
+    textAlign: 'center',
+    paddingVertical: 26,
+  },
+  lyricsSource: {
+    color: colors.textFaint,
+    fontFamily: fonts.monoRegular,
+    fontSize: 9,
+    letterSpacing: 1.6,
+    textAlign: 'center',
+    paddingBottom: 8,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.06)',
+  },
 });
