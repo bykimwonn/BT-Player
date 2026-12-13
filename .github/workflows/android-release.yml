@@ -145,16 +145,6 @@ jobs:
           } > "$OUT" 2>&1 || true
           tr '\n' '|' < "$OUT" | head -c 3000 > "$OUT.oneline"
           echo "::notice title=Engine dependency diagnostics::$(cat "$OUT.oneline")"
-          cd "$GITHUB_WORKSPACE"
-          git config user.name "bt-player-ci" 2>/dev/null || true
-          git config user.email "ci@btplayer.local" 2>/dev/null || true
-          git fetch origin ci-debug-log 2>/dev/null || true
-          git checkout -B ci-debug-log origin/ci-debug-log 2>/dev/null || git checkout -B ci-debug-log || true
-          cp "$OUT" engine-deps.txt
-          git add -f engine-deps.txt >/dev/null 2>&1 || true
-          git commit -m "engine deps diagnostics" >/dev/null 2>&1 || true
-          git push origin ci-debug-log --force >/dev/null 2>&1 || true
-          cd "$GITHUB_WORKSPACE/android"
 
       - name: Build release APK
         working-directory: android
