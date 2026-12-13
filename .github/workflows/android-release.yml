@@ -1,0 +1,256 @@
+name: Android Release
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  build-release:
+    name: Build signed release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Generate native project (prebuild)
+        run: npx expo prebuild --platform android --no-install
+
+      - name: Configure release signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > android/app/bt-player.keystore
+            cat > credentials.json <<EOF
+          {
+            "android": {
+              "keystore": {
+                "keystorePath": "android/app/bt-player.keystore",
+                "keystorePassword": "$RELEASE_KEYSTORE_PASSWORD",
+                "keyAlias": "$RELEASE_KEY_ALIAS",
+                "keyPassword": "$RELEASE_KEY_PASSWORD"
+              }
+            }
+          }
+          EOF
+          else
+            echo "No keystore secrets configured — building with the debug signing config."
+            cat > credentials.json <<EOF
+          {
+            "android": {
+              "keystore": {}
+            }
+          }
+          EOF
+          fi
+
+      - name: Tune Gradle for hosted runner
+        run: |
+          cd android
+          touch gradle.properties
+          set_prop() {
+            KEY="$1"; VAL="$2"
+            if grep -q "^$KEY=" gradle.properties; then
+              sed -i "s|^$KEY=.*|$KEY=$VAL|" gradle.properties
+            else
+              if [ -n "$(tail -c 1 gradle.properties)" ]; then
+                echo >> gradle.properties
+              fi
+              echo "$KEY=$VAL" >> gradle.properties
+            fi
+          }
+          set_prop org.gradle.jvmargs "-Xmx1280m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          set_prop org.gradle.workers.max 1
+          set_prop org.gradle.parallel false
+          set_prop kotlin.compiler.execution.strategy in-process
+          set_prop android.enableMinifyInReleaseBuilds false
+          set_prop reactNativeArchitectures arm64-v8a
+          echo "--- gradle.properties ---"
+          cat gradle.properties
+
+      - name: Add swap space (prevent OOM kills)
+        run: |
+          set -o pipefail
+          L="$RUNNER_TEMP/swap.log"
+          {
+            echo "--- free ---"; free -h
+            echo "--- swapon ---"; swapon --show
+            echo "--- cgroup memory.max ---"; cat /sys/fs/cgroup/memory.max 2>/dev/null || true
+            echo "--- df / ---"; df -h /
+          } > "$RUNNER_TEMP/meminfo.txt" 2>&1 || true
+          echo "::notice title=Runner memory::$(tr '\n' ';' < "$RUNNER_TEMP/meminfo.txt" | tail -c 600)"
+          if swapon --show 2>/dev/null | grep -q .; then
+            echo "swap already active - skipping creation"
+            exit 0
+          fi
+          sudo rm -f /swapfile
+          if ! sudo fallocate -l 8G /swapfile 2>&1 | tee "$L"; then
+            echo "::error title=swap fallocate failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
+          sudo chmod 600 /swapfile
+          if ! sudo mkswap /swapfile 2>&1 | tee -a "$L"; then
+            echo "::error title=swap mkswap failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
+          if ! sudo swapon /swapfile 2>&1 | tee -a "$L"; then
+            echo "::error title=swap swapon failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
+          free -h
+          df -h /
+
+      - name: Build release APK
+        working-directory: android
+        timeout-minutes: 50
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "1"
+          NODE_OPTIONS: "--max-old-space-size=1536"
+        run: |
+          status=0
+          (
+            i=0
+            while :; do
+              sleep 60
+              i=$((i+1))
+              cp "$RUNNER_TEMP/gradle.log" "$GITHUB_WORKSPACE/gradle-ci-failure.log" 2>/dev/null || continue
+              git -C "$GITHUB_WORKSPACE" config user.name "bt-player-ci" 2>/dev/null || true
+              git -C "$GITHUB_WORKSPACE" config user.email "ci@btplayer.local" 2>/dev/null || true
+              git -C "$GITHUB_WORKSPACE" checkout -B ci-debug-log >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" add -f gradle-ci-failure.log >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" commit -m "gradle log snapshot $i" >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" push origin ci-debug-log --force >/dev/null 2>&1 || P=$?
+              if [ "$i" -eq 1 ]; then
+                echo "::notice title=heartbeat cycle 1::push exit=${P:-ok}"
+              fi
+            done
+          ) &
+          HEARTBEAT=$!
+          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
+            -Pkotlin.compiler.execution.strategy=in-process > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
+          kill "$HEARTBEAT" 2>/dev/null || true
+          wait "$HEARTBEAT" 2>/dev/null || true
+          echo "gradle exit: $status"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          echo "assembleRelease OK"
+
+      - name: Collect build failure diagnostics
+        if: always()
+        env:
+          GH_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk" ]; then
+            echo "APK present - build succeeded, nothing to collect"
+            exit 0
+          fi
+          LOG="$RUNNER_TEMP/gradle.log"
+          {
+            echo "### Build diagnostics"
+            echo '```'
+            if [ -f "$LOG" ]; then
+              grep -A12 "FAILURE:" "$LOG" | head -40
+              echo '--- last 80 lines ---'
+              tail -80 "$LOG"
+            else
+              echo "gradle.log not found (step killed before tee?)"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f "$LOG" ]; then
+            ERRORS=$(
+              {
+                grep -A12 "FAILURE:" "$LOG" | head -16
+                echo '~~~~ log tail ~~~~'
+                tail -45 "$LOG"
+              } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
+            )
+            echo "::error title=Build failed (diagnostics)::${ERRORS:-gradle.log empty}"
+          else
+            echo "::error title=Build failed::gradle.log not found - build step died before starting gradle"
+          fi
+          if [ -f "$LOG" ] && [ -n "$GH_PR_NUMBER" ]; then
+            {
+              echo "<details><summary>Gradle assembleRelease failure log</summary>"
+              echo
+              echo '```'
+              tail -120 "$LOG"
+              echo '```'
+              echo '</details>'
+            } > "$RUNNER_TEMP/err.md" || true
+            jq -n --rawfile body "$RUNNER_TEMP/err.md" '{body:$body}' > "$RUNNER_TEMP/err.json" || true
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${{ github.token }}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/issues/$GH_PR_NUMBER/comments" \
+              -d @"$RUNNER_TEMP/err.json" || true
+          fi
+          if [ -f "$LOG" ]; then
+            cp "$LOG" "$GITHUB_WORKSPACE/gradle-ci-failure.log" || true
+            cd "$GITHUB_WORKSPACE" || true
+            git config user.name "bt-player-ci" || true
+            git config user.email "ci@btplayer.local" || true
+            git checkout -B ci-debug-log 2>/dev/null || true
+            git add -f gradle-ci-failure.log 2>/dev/null || true
+            git commit -m "ci failure log for $GITHUB_SHA" 2>/dev/null || true
+            git push origin ci-debug-log --force 2>/dev/null || true
+          fi
+          echo "diagnostics collection done"
+
+      - name: Publish APK to release-apk branch
+        run: |
+          set -o pipefail
+          cp android/app/build/outputs/apk/release/app-release.apk ./BT-Player-release.apk
+          ls -la BT-Player-release.apk
+          git config user.name "bt-player-ci"
+          git config user.email "ci@btplayer.local"
+          git checkout -B release-apk
+          git add -f BT-Player-release.apk
+          git commit -m "APK build $GITHUB_SHA"
+          if ! git push origin release-apk --force 2>&1 | tee "$RUNNER_TEMP/push.log"; then
+            echo "::error title=APK branch push failed::$(tr '\n' '|' < "$RUNNER_TEMP/push.log" | tail -c 700)"
+            exit 1
+          fi
+          echo "APK pushed to release-apk branch"
+
+      - name: Upload release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BT-Player-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 3

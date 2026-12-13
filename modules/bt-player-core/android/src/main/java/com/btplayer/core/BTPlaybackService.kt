@@ -1,0 +1,500 @@
+package com.btplayer.core
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Binder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import android.content.pm.ServiceInfo
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaStyleNotificationHelper
+import androidx.media3.common.util.UnstableApi
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Persistent MediaSessionService hosting the unified audio engine.
+ *
+ * - Single ExoPlayer playlist fed from JS (dual queues live in JS: AudioQueueManager
+ *   feeds this service, VideoSessionManager drives expo-video).
+ * - Equal-power crossfade across the gapless boundary (single-player volume envelope).
+ * - Native A-B loop and sleep timer that keep working while the app is backgrounded.
+ * - Notification actions are routed through [PlaybackActionReceiver].
+ */
+@OptIn(UnstableApi::class)
+class BTPlaybackService : MediaSessionService() {
+
+  interface Listener {
+    fun onPlaybackState(state: Map<String, Any?>)
+    fun onTrackChanged(item: Map<String, Any?>)
+    fun onMediaError(message: String)
+    fun onSleepTimerExpired()
+    fun onAudioSessionReady(sessionId: Int)
+  }
+
+  inner class LocalBinder : Binder() {
+    fun getService(): BTPlaybackService = this@BTPlaybackService
+  }
+
+  private val binder = LocalBinder()
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  private var player: ExoPlayer? = null
+  private var mediaSession: MediaSession? = null
+
+  private var crossfadeMs: Int = 0
+  private var fadeInActive: Boolean = false
+  private var lastTransitionAt: Long = 0L
+
+  var abLoopA: Long? = null
+  var abLoopB: Long? = null
+
+  private var sleepAtMs: Long? = null
+  private val sleepRunnable = Runnable {
+    player?.playWhenReady = false
+    sleepAtMs = null
+    listener?.onSleepTimerExpired()
+    emitState()
+  }
+
+  private var tickerTick: Long = 0L
+  private val ticker = object : Runnable {
+    override fun run() {
+      val p = player ?: return
+      if (!p.isPlaying) return
+      applyCrossfade()
+      checkAbLoop()
+      tickerTick++
+      if (tickerTick % 2 == 0L) emitState()
+      mainHandler.postDelayed(this, TICK_MS)
+    }
+  }
+
+  private val playerListener = object : Player.Listener {
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+      if (isPlaying) {
+        mainHandler.removeCallbacks(ticker)
+        tickerTick = 0
+        mainHandler.postDelayed(ticker, TICK_MS)
+        // ExoPlayer assigns its audio session lazily — publish it shortly after
+        // playback starts so JS can attach the DSP chain to the exact session.
+        mainHandler.postDelayed({
+          val id = player?.audioSessionId ?: 0
+          if (id != 0 && id != C.AUDIO_SESSION_ID_UNSET) {
+            listener?.onAudioSessionReady(id)
+          }
+        }, 400L)
+      } else {
+        mainHandler.removeCallbacks(ticker)
+        player?.volume = 1f
+      }
+      emitState()
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+      if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem != null) {
+        // Manual seek inside the same item — keep fade state.
+      } else if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+        fadeInActive = crossfadeMs > 0
+        lastTransitionAt = System.currentTimeMillis()
+      }
+      emitTrack()
+      emitState()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+      emitState()
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+      listener?.onMediaError(error.errorCodeName + ": " + (error.message ?: "playback error"))
+      emitState()
+    }
+
+    override fun onShuffleModeEnabledChanged(shuffleEnabled: Boolean) = emitState()
+
+    override fun onRepeatModeChanged(repeatMode: Int) = emitState()
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    instance = this
+    val audioAttributes = AudioAttributes.Builder()
+      .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+      .setUsage(C.USAGE_MEDIA)
+      .build()
+
+    val exo = ExoPlayer.Builder(this)
+      .setAudioAttributes(audioAttributes, true)
+      .setHandleAudioBecomingNoisy(true)
+      .setWakeMode(C.WAKE_MODE_LOCAL)
+      .build()
+    exo.addListener(playerListener)
+    player = exo
+
+    mediaSession = MediaSession.Builder(this, exo)
+      .setId(BT_PLAYER_SESSION_ID)
+      .setCallback(object : MediaSession.Callback {
+        // Default callback forwards media-button / Bluetooth / Auto events to the player.
+      })
+      .build()
+    addSession(mediaSession!!)
+
+    createNotificationChannel()
+  }
+
+  override fun onBind(intent: Intent?): IBinder {
+    super.onBind(intent)
+    return binder
+  }
+
+  override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
+    mediaSession
+
+  override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+    val notification = buildNotification(session) ?: return
+    if (startInForegroundRequired) {
+      try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+          )
+        } else {
+          startForeground(NOTIFICATION_ID, notification)
+        }
+      } catch (_: Exception) {
+        // Already in foreground or the system refused — notification still posted below.
+        notificationManager().notify(NOTIFICATION_ID, notification)
+      }
+    } else {
+      notificationManager().notify(NOTIFICATION_ID, notification)
+    }
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    // stopWithTask=false — keep media alive when the task is swiped away.
+    if (player?.isPlaying != true) {
+      stopSelf()
+    }
+  }
+
+  override fun onDestroy() {
+    mainHandler.removeCallbacksAndMessages(null)
+    DspEngine.instance?.release()
+    VisualizerBridge.instance?.stop()
+    mediaSession?.run {
+      player.playWhenReady = false
+      release()
+    }
+    mediaSession = null
+    player?.release()
+    player = null
+    if (instance === this) instance = null
+    super.onDestroy()
+  }
+
+  // region JS-facing control surface
+
+  fun play() {
+    player?.playWhenReady = true
+    fadeInActive = crossfadeMs > 0 && (player?.currentMediaItemIndex ?: 0) > 0
+    emitState()
+  }
+
+  fun pause() {
+    player?.playWhenReady = false
+    emitState()
+  }
+
+  fun seekTo(positionMs: Double) {
+    player?.seekTo(positionMs.toLong())
+    emitState()
+  }
+
+  fun next() {
+    if (player?.hasNextMediaItem() == true) player?.seekToNextMediaItem()
+    emitState()
+  }
+
+  fun previous() {
+    val p = player ?: return
+    if (p.currentPosition > 3_000 || !p.hasPreviousMediaItem()) {
+      p.seekTo(0)
+    } else {
+      p.seekToPreviousMediaItem()
+    }
+    emitState()
+  }
+
+  /** [itemsJson] is a JSON array of {id, uri, title, artist, durationMs}. */
+  fun setQueue(itemsJson: String, startIndex: Int, startPositionMs: Double) {
+    val p = player ?: return
+    val arr = JSONArray(itemsJson)
+    val items = ArrayList<MediaItem>(arr.length())
+    for (i in 0 until arr.length()) {
+      val o = arr.getJSONObject(i)
+      val meta = MediaMetadata.Builder()
+        .setTitle(o.optString("title", null))
+        .setArtist(o.optString("artist", null))
+        .build()
+      items.add(
+        MediaItem.Builder()
+          .setUri(o.getString("uri"))
+          .setMediaId(o.optString("id", o.getString("uri")))
+          .setMediaMetadata(meta)
+          .build()
+      )
+    }
+    p.setMediaItems(items, startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)), startPositionMs.toLong())
+    p.prepare()
+    fadeInActive = false
+    emitTrack()
+    emitState()
+  }
+
+  fun setShuffle(enabled: Boolean) {
+    player?.shuffleModeEnabled = enabled
+    emitState()
+  }
+
+  fun setRepeatMode(mode: Int) {
+    player?.repeatMode = when (mode) {
+      1 -> Player.REPEAT_MODE_ALL
+      2 -> Player.REPEAT_MODE_ONE
+      else -> Player.REPEAT_MODE_OFF
+    }
+    emitState()
+  }
+
+  fun setCrossfadeSeconds(seconds: Double) {
+    crossfadeMs = (seconds * 1000).toInt().coerceIn(0, 12_000)
+    if (crossfadeMs == 0) player?.volume = 1f
+    emitState()
+  }
+
+  fun setSleepTimer(seconds: Int) {
+    mainHandler.removeCallbacks(sleepRunnable)
+    if (seconds <= 0) {
+      sleepAtMs = null
+    } else {
+      sleepAtMs = System.currentTimeMillis() + seconds * 1000L
+      mainHandler.postDelayed(sleepRunnable, seconds * 1000L)
+    }
+    emitState()
+  }
+
+  fun setABLoop(aMs: Double, bMs: Double) {
+    abLoopA = aMs.toLong()
+    abLoopB = bMs.toLong()
+  }
+
+  fun clearABLoop() {
+    abLoopA = null
+    abLoopB = null
+  }
+
+  fun getState(): Map<String, Any?> {
+    val p = player
+    return mapOf(
+      "playing" to (p?.isPlaying == true),
+      "positionMs" to (p?.currentPosition ?: 0L).toDouble(),
+      "durationMs" to (p?.duration?.takeIf { it > 0 } ?: 0L).toDouble(),
+      "index" to (p?.currentMediaItemIndex ?: -1),
+      "queueSize" to (p?.mediaItemCount ?: 0),
+      "hasNext" to (p?.hasNextMediaItem() ?: false),
+      "hasPrev" to (p?.hasPreviousMediaItem() ?: false),
+      "shuffle" to (p?.shuffleModeEnabled ?: false),
+      "repeatMode" to (p?.repeatMode ?: Player.REPEAT_MODE_OFF),
+      "crossfadeMs" to crossfadeMs,
+      "sleepRemainingMs" to sleepRemainingMs().toDouble(),
+      "abLoopA" to (abLoopA?.toDouble() ?: -1.0),
+      "abLoopB" to (abLoopB?.toDouble() ?: -1.0)
+    )
+  }
+
+  fun getAudioSessionId(): Int = player?.audioSessionId ?: 0
+
+  fun getCurrentTrack(): Map<String, Any?>? {
+    val item = player?.currentMediaItem ?: return null
+    return mapOf(
+      "id" to item.mediaId,
+      "uri" to (item.localConfiguration?.uri?.toString() ?: ""),
+      "title" to (item.mediaMetadata.title ?: ""),
+      "artist" to (item.mediaMetadata.artist ?: ""),
+      "durationMs" to (player?.duration?.takeIf { it > 0 } ?: 0L).toDouble(),
+      "index" to (player?.currentMediaItemIndex ?: 0)
+    )
+  }
+
+  fun setVolumePercent(percent: Double) {
+    // 0–100% maps to the AudioManager music stream; 100–150% drives the
+    // LoudnessEnhancer inside DspEngine (setVolumeBoost).
+    val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+    val streamPercent = percent.coerceIn(0.0, 100.0)
+    am.setStreamVolume(
+      android.media.AudioManager.STREAM_MUSIC,
+      (streamPercent / 100.0 * max).toInt().coerceIn(0, max),
+      0
+    )
+    val boostMb = if (percent > 100.0) ((percent - 100.0) * 12.0).coerceAtMost(600.0) else 0.0
+    DspEngine.instance?.setVolumeBoost(boostMb.toFloat())
+  }
+
+  fun getVolumePercent(): Double {
+    val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+    val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+    val base = if (max > 0) cur * 100.0 / max else 100.0
+    val boost = DspEngine.instance?.volumeBoostMb ?: 0f
+    return base + (boost / 12.0)
+  }
+
+  // endregion
+
+  // region internals
+
+  private fun applyCrossfade() {
+    val p = player ?: return
+    if (crossfadeMs <= 0 || !p.isPlaying) return
+    val duration = p.duration
+    if (duration <= 0) return
+
+    var volume = 1f
+    if (p.hasNextMediaItem()) {
+      val remaining = duration - p.currentPosition
+      if (remaining < crossfadeMs) {
+        // Equal-power fade-out: sin curve from 1 → 0 across the window.
+        val t = (remaining.toFloat() / crossfadeMs).coerceIn(0f, 1f)
+        volume = kotlin.math.sin(t * (Math.PI / 2).toFloat())
+      }
+    }
+    if (fadeInActive) {
+      val t = (p.currentPosition.toFloat() / (crossfadeMs / 2f)).coerceIn(0f, 1f)
+      volume = minOf(volume, kotlin.math.sin(t * (Math.PI / 2).toFloat()))
+      if (t >= 1f) fadeInActive = false
+    }
+    p.volume = volume
+  }
+
+  private fun checkAbLoop() {
+    val a = abLoopA ?: return
+    val b = abLoopB ?: return
+    val p = player ?: return
+    if (b > a && p.currentPosition >= b) {
+      p.seekTo(a)
+    }
+  }
+
+  private fun sleepRemainingMs(): Long {
+    val at = sleepAtMs ?: return -1L
+    return (at - System.currentTimeMillis()).coerceAtLeast(0L)
+  }
+
+  private fun emitState() {
+    listener?.onPlaybackState(getState())
+  }
+
+  private fun emitTrack() {
+    getCurrentTrack()?.let { listener?.onTrackChanged(it) }
+  }
+
+  private fun notificationManager(): NotificationManager =
+    getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+  private fun createNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val channel = NotificationChannel(CHANNEL_ID, "BT Player playback", NotificationManager.IMPORTANCE_LOW)
+      channel.setShowBadge(false)
+      notificationManager().createNotificationChannel(channel)
+    }
+  }
+
+  private fun buildNotification(session: MediaSession): android.app.Notification? {
+    val p = session.player
+    if (p.currentMediaItem == null) return null
+
+    val title = p.currentMediaItem?.mediaMetadata?.title?.toString() ?: "BT Player"
+    val artist = p.currentMediaItem?.mediaMetadata?.artist?.toString() ?: ""
+
+    val contentIntent = packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
+      intent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+      PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun actionIntent(action: String): PendingIntent {
+      val intent = Intent(this, PlaybackActionReceiver::class.java).setAction(action)
+      return PendingIntent.getBroadcast(
+        this, action.hashCode(), intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    }
+
+    val playPauseAction = if (p.isPlaying) {
+      NotificationCompat.Action(
+        android.R.drawable.ic_media_pause, "Pause", actionIntent(PlaybackActionReceiver.ACTION_PLAY_PAUSE)
+      )
+    } else {
+      NotificationCompat.Action(
+        android.R.drawable.ic_media_play, "Play", actionIntent(PlaybackActionReceiver.ACTION_PLAY_PAUSE)
+      )
+    }
+
+    val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+      .setSmallIcon(android.R.drawable.ic_media_play)
+      .setContentTitle(title)
+      .setContentText(artist)
+      .setContentIntent(contentIntent)
+      .setOngoing(p.isPlaying)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .addAction(
+        NotificationCompat.Action(
+          android.R.drawable.ic_media_previous, "Previous", actionIntent(PlaybackActionReceiver.ACTION_PREVIOUS)
+        )
+      )
+      .addAction(playPauseAction)
+      .addAction(
+        NotificationCompat.Action(
+          android.R.drawable.ic_media_next, "Next", actionIntent(PlaybackActionReceiver.ACTION_NEXT)
+        )
+      )
+      .setStyle(MediaStyleNotificationHelper.MediaStyle(session).setShowActionsInCompactView(0, 1, 2))
+
+    return builder.build()
+  }
+
+  // endregion
+
+  companion object {
+    const val CHANNEL_ID = "bt-player-playback"
+    const val NOTIFICATION_ID = 0xB7B1
+    const val BT_PLAYER_SESSION_ID = "BtPlayerSession"
+    const val TICK_MS = 250L
+
+    @Volatile
+    var instance: BTPlaybackService? = null
+
+    @Volatile
+    var listener: Listener? = null
+  }
+}

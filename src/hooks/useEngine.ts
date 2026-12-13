@@ -1,0 +1,159 @@
+import { useEffect, useRef } from 'react';
+import { btPlayer } from '../native/btPlayer';
+import { usePlayer, type QueueItem } from '../stores/playerStore';
+import { pushFft, updateKickAverage, getFft } from '../stores/fftStore';
+import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
+import { useVideo } from '../stores/videoStore';
+
+let engineStarted = false;
+
+/**
+ * Boots the native engine bridge exactly once: subscribes to playback state,
+ * track changes, FFT, audio-session handoff (DSP attach), Musungo device
+ * events and share intents, mirroring everything into the zustand stores.
+ */
+export function useEngineBootstrap(): void {
+  const cleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (engineStarted) return;
+    engineStarted = true;
+    cleanupRef.current = subscribeAll();
+    void btPlayer.getState().then((s) => {
+      if (s && typeof s === 'object' && 'playing' in s) {
+        usePlayer.getState().applyNativeState(s as never);
+      }
+    });
+    return () => {
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+      engineStarted = false;
+    };
+  }, []);
+}
+
+function subscribeAll(): () => void {
+  const unsubs: { remove: () => void }[] = [];
+
+  unsubs.push(
+    btPlayer.onPlaybackState((state) => {
+      usePlayer.getState().applyNativeState(state);
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onTrackChanged((track) => {
+      usePlayer.getState().setCurrent(track);
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onMediaError((e) => {
+      usePlayer.getState().setError(e.message);
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onSleepTimerExpired(() => {
+      usePlayer.setState({ playing: false, sleepRemainingMs: -1 });
+    })
+  );
+
+  // DSP attach: music/ghost → ExoPlayer's own session; video → output mix (0).
+  unsubs.push(
+    btPlayer.onAudioSessionReady((e) => {
+      const player = usePlayer.getState();
+      if (player.dspAttachedTo !== 'video') {
+        btPlayer.dspAttach(e.sessionId);
+        player.setAudioSession(e.sessionId);
+        player.setDspTarget('music');
+        pushDspSettings();
+      }
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onFft((e) => {
+      const bins = e.bins;
+      pushFft(bins);
+      updateKickAverage(getFft());
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onMusungoDevice(() => {
+      // Musungo Force-One protocol: arm the locked Signature preset + badge.
+      const s = useSettings.getState();
+      s.applyPreset('musungo');
+      pushDspSettings();
+    })
+  );
+
+  unsubs.push(
+    btPlayer.onOutputDeviceChanged((e) => {
+      btPlayer.dspSetSpeakerSafe(e.isBuiltinSpeaker);
+    })
+  );
+
+  // crossfade + volume from settings → native
+  const s = useSettings.getState();
+  btPlayer.setCrossfadeSeconds(s.crossfadeSeconds);
+  btPlayer.setVolume(s.volumePercent);
+  btPlayer.dspSetLimiter(s.limiterThresholdDb, 1, 60);
+  pushDspSettings();
+
+  return () => unsubs.forEach((u) => u.remove());
+}
+
+/** Push current EQ/knob state into the native DSP chain. */
+export function pushDspSettings(): void {
+  const s = useSettings.getState();
+  const gains = s.activePreset === 'custom' ? s.customEq : presetGains(s.activePreset);
+  btPlayer.dspSetEq(gains);
+  btPlayer.dspSetKnob('subBass', s.subBass);
+  btPlayer.dspSetKnob('widener', s.widener);
+  btPlayer.dspSetKnob('preAmp', s.preAmp);
+  btPlayer.dspSetNightCinema(s.nightCinema);
+}
+
+function presetGains(preset: string): number[] {
+  return DEFAULT_EQ[preset as keyof typeof DEFAULT_EQ] ?? DEFAULT_EQ.flat;
+}
+
+/** Play an audio queue through the native service (Music workspace / Ghost). */
+export function playAudioQueue(items: QueueItem[], startIndex: number, startPositionMs = 0): void {
+  const player = usePlayer.getState();
+  player.setQueue(items);
+  btPlayer.setQueue(items, startIndex, startPositionMs);
+  btPlayer.play();
+  // ensure visualizer + DSP are live for music
+  ensureVisualizer();
+}
+
+export async function ensureVisualizer(): Promise<void> {
+  if (btPlayer.isVisualizerRunning()) return;
+  try {
+    const perm = await btPlayer.requestRecordAudioPermission();
+    if ((perm as { granted?: boolean })?.granted !== false) {
+      btPlayer.startVisualizer();
+    }
+  } catch {
+    /* visualizer unavailable — Stage shows the idle state */
+  }
+}
+
+/** Ghost Mode: pause expo-video, hand the same URI to the native engine. */
+export function enterGhostMode(uri: string, title: string, artist: string, positionMs: number): void {
+  const v = useVideo.getState();
+  v.enterGhost(positionMs, uri);
+  playAudioQueue(
+    [{ id: `ghost:${uri}`, uri, title, artist, durationMs: 0 }],
+    0,
+    positionMs
+  );
+}
+
+export function exitGhostMode(): void {
+  useVideo.getState().exitGhost();
+  btPlayer.pause();
+}

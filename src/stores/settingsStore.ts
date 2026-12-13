@@ -1,0 +1,161 @@
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { createMMKV } from 'react-native-mmkv';
+
+const mmkv = createMMKV({ id: 'bt-player-settings' });
+
+const mmkvStorage = {
+  getItem: (name: string) => mmkv.getString(name) ?? null,
+  setItem: (name: string, value: string) => mmkv.set(name, value),
+  removeItem: (name: string) => void mmkv.remove(name),
+};
+
+export type EQPresetId =
+  | 'musungo'
+  | 'amapiano'
+  | 'deepSub'
+  | 'vocalStudy'
+  | 'nightCinema'
+  | 'phoneSafe'
+  | 'flat'
+  | 'custom';
+
+export type SettingsState = {
+  // playback
+  crossfadeSeconds: number; // 0–12
+  gaplessEnabled: boolean;
+  defaultSleepMinutes: number; // 0 = off
+  volumePercent: number; // 0–150
+  // library / gatekeeper
+  minDurationSec: number; // default 30
+  excludeWhatsApp: boolean;
+  excludeCallRecordings: boolean;
+  excludeStatus: boolean;
+  autoScanOnLaunch: boolean;
+  // dsp / eq
+  activePreset: EQPresetId;
+  customEq: number[]; // 10 gains, dB ±12
+  subBass: number; // 0–100
+  widener: number; // 0–100
+  preAmp: number; // 0–100
+  nightCinema: boolean;
+  limiterThresholdDb: number;
+  // video / theater
+  defaultSpeed: number; // 0.5–2.0
+  subtitleSyncSec: number; // −5..+5
+  pinchMode: 'fit' | 'fill';
+  doubleTapSeekSec: 5 | 10 | 15 | 30;
+  ghostRememberPosition: boolean;
+  // feed
+  streamResolverUrl: string;
+  feedTopic: string;
+  prebufferCount: number; // default 2
+  // vault
+  vaultAuthEnabled: boolean;
+  // anti-kill
+  autostartHintShown: boolean;
+  batteryHintShown: boolean;
+  // appearance
+  stageGyroTilt: boolean;
+  stageTerrain: boolean;
+  reduceTransparency: boolean;
+};
+
+export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
+  // Musungo Signature — locked: exact 10-band curve, knobs Sub-Bass 40 / Widener 40.
+  musungo: [6, 4.5, 2, 0, -1, 1, 2.5, 3, 2, 1],
+  amapiano: [7, 5.5, 3, 1.5, 0, 0.5, 1, 1.5, 1, 0.5],
+  deepSub: [8, 6, 3, 1, 0, -1, -1, 0, 0, 0],
+  vocalStudy: [-3, -2, 0, 1.5, 3, 4, 3, 1.5, 0, -1],
+  nightCinema: [4, 3, 1, 0, -1, 1, 3.5, 4, 2, 1],
+  phoneSafe: [-12, -6, -2, 0, 1, 1, 0, 0, 0, 0],
+  flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+};
+
+export const PRESET_KNOBS: Record<EQPresetId, { subBass: number; widener: number }> = {
+  musungo: { subBass: 40, widener: 40 },
+  amapiano: { subBass: 60, widener: 30 },
+  deepSub: { subBass: 80, widener: 10 },
+  vocalStudy: { subBass: 20, widener: 50 },
+  nightCinema: { subBass: 35, widener: 60 },
+  phoneSafe: { subBass: 10, widener: 20 },
+  flat: { subBass: 0, widener: 0 },
+  custom: { subBass: 30, widener: 30 },
+};
+
+export const EQ_LABELS = ['31Hz', '62Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2kHz', '4kHz', '8kHz', '16kHz'];
+
+type SettingsActions = {
+  set: <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => void;
+  applyPreset: (id: EQPresetId) => void;
+  setCustomBand: (index: number, gain: number) => void;
+};
+
+export const useSettings = create<SettingsState & SettingsActions>()(
+  persist(
+    (set, get) => ({
+      crossfadeSeconds: 4,
+      gaplessEnabled: true,
+      defaultSleepMinutes: 0,
+      volumePercent: 80,
+
+      minDurationSec: 30,
+      excludeWhatsApp: true,
+      excludeCallRecordings: true,
+      excludeStatus: true,
+      autoScanOnLaunch: true,
+
+      activePreset: 'musungo',
+      customEq: [...DEFAULT_EQ.custom],
+      subBass: 40,
+      widener: 40,
+      preAmp: 0,
+      nightCinema: false,
+      limiterThresholdDb: -1.0,
+
+      defaultSpeed: 1.0,
+      subtitleSyncSec: 0,
+      pinchMode: 'fit',
+      doubleTapSeekSec: 10,
+      ghostRememberPosition: true,
+
+      streamResolverUrl: '',
+      feedTopic: 'For You',
+      prebufferCount: 2,
+
+      vaultAuthEnabled: true,
+      autostartHintShown: false,
+      batteryHintShown: false,
+
+      stageGyroTilt: true,
+      stageTerrain: true,
+      reduceTransparency: false,
+
+      set: (key, value) => set({ [key]: value } as Partial<SettingsState>),
+      applyPreset: (id) => {
+        const knobs = PRESET_KNOBS[id];
+        set({
+          activePreset: id,
+          customEq: id === 'custom' ? get().customEq : [...DEFAULT_EQ[id]],
+          subBass: knobs.subBass,
+          widener: knobs.widener,
+          nightCinema: id === 'nightCinema',
+        });
+      },
+      setCustomBand: (index, gain) => {
+        const next = [...get().customEq];
+        next[index] = Math.max(-12, Math.min(12, gain));
+        set({ customEq: next, activePreset: 'custom' });
+      },
+    }),
+    {
+      name: 'bt-settings',
+      storage: createJSONStorage(() => mmkvStorage),
+      partialize: (s) => {
+        const { set, applyPreset, setCustomBand, ...rest } = s;
+        return rest;
+      },
+    }
+  )
+);

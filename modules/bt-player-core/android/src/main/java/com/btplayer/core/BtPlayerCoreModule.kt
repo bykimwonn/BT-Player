@@ -1,0 +1,331 @@
+package com.btplayer.core
+
+import android.Manifest
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import expo.modules.interfaces.permissions.Permissions
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.exception.Exceptions
+import expo.modules.kotlin.functions.Queues
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import androidx.media3.session.MediaSessionService
+
+/**
+ * BT Player native core: unified playback engine, DSP chain, FFT visualizer,
+ * Musungo Force-One device monitoring, anti-kill helpers and the share-sheet
+ * receiver.
+ */
+class BtPlayerCoreModule : Module() {
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private var boundService: BTPlaybackService? = null
+  private var serviceConnection: ServiceConnection? = null
+  private val pendingOps = ArrayDeque<(BTPlaybackService) -> Unit>()
+
+  /** Non-null React context — mirrors expo's `ReactContextLost` guard. */
+  private val context: android.content.Context
+    get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
+
+  private var btMonitor: BluetoothProfileMonitor? = null
+
+  override fun definition() = ModuleDefinition {
+    Name("BtPlayerCore")
+
+    Events(
+      "onPlaybackState",
+      "onTrackChanged",
+      "onMediaError",
+      "onSleepTimerExpired",
+      "onAudioSessionReady",
+      "onFft",
+      "onVisualizerError",
+      "onMusungoDevice",
+      "onOutputDeviceChanged",
+      "onShareText"
+    )
+
+    OnCreate {
+      BTPlaybackService.listener = serviceListener
+      VisualizerBridge.getOrCreate(context).listener = visualizerListener
+      btMonitor = BluetoothProfileMonitor(context).also {
+        it.listener = monitorListener
+        it.start()
+      }
+      // Surface a share payload that launched the app.
+      appContext.currentActivity?.intent?.let { intent -> captureShareIntent(intent) }
+    }
+
+    OnDestroy {
+      BTPlaybackService.listener = null
+      VisualizerBridge.instance?.stop()
+      btMonitor?.stop()
+      btMonitor = null
+      serviceConnection?.let { conn ->
+        try {
+          appContext.reactContext?.unbindService(conn)
+        } catch (_: Exception) {
+        }
+      }
+      serviceConnection = null
+      boundService = null
+      pendingOps.clear()
+    }
+
+    OnNewIntent { intent ->
+      captureShareIntent(intent)
+    }
+
+    // region playback control
+
+    Function("play") { withMainService { it.play() } }
+    Function("pause") { withMainService { it.pause() } }
+    Function("togglePlay") {
+      withMainService {
+        if (it.getState()["playing"] == true) it.pause() else it.play()
+      }
+    }
+    Function("seekTo") { positionMs: Double -> withMainService { it.seekTo(positionMs) } }
+    Function("next") { withMainService { it.next() } }
+    Function("previous") { withMainService { it.previous() } }
+
+    Function("setQueue") { itemsJson: String, startIndex: Int, startPositionMs: Double ->
+      withMainService { it.setQueue(itemsJson, startIndex, startPositionMs) }
+    }
+    Function("setShuffle") { enabled: Boolean -> withMainService { it.setShuffle(enabled) } }
+    Function("setRepeatMode") { mode: Int -> withMainService { it.setRepeatMode(mode) } }
+    Function("setCrossfadeSeconds") { seconds: Double ->
+      withMainService { it.setCrossfadeSeconds(seconds) }
+    }
+    Function("setSleepTimer") { seconds: Int -> withMainService { it.setSleepTimer(seconds) } }
+    Function("clearSleepTimer") { withMainService { it.setSleepTimer(0) } }
+    Function("setABLoop") { aMs: Double, bMs: Double ->
+      withMainService { it.setABLoop(aMs, bMs) }
+    }
+    Function("clearABLoop") { withMainService { it.clearABLoop() } }
+    Function("setVolume") { percent: Double -> withMainService { it.setVolumePercent(percent) } }
+
+    AsyncFunction<Map<String, Any?>>("getState") {
+      // No service yet == nothing playing yet; JS retries on the next event.
+      (boundService ?: BTPlaybackService.instance)?.getState() ?: emptyMap()
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction<Double>("getVolume") {
+      (boundService ?: BTPlaybackService.instance)?.getVolumePercent() ?: 100.0
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction<Int>("getAudioSessionId") {
+      (boundService ?: BTPlaybackService.instance)?.getAudioSessionId() ?: 0
+    }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction<Map<String, Any?>>("getCurrentTrack") {
+      (boundService ?: BTPlaybackService.instance)?.getCurrentTrack() ?: emptyMap()
+    }.runOnQueue(Queues.MAIN)
+
+    // endregion
+
+    // region DSP
+
+    Function("dspAttach") { sessionId: Int ->
+      DspEngine.getOrCreate(context).attach(sessionId)
+    }
+    Function("dspDetach") { DspEngine.instance?.release() }
+    Function("dspSetEq") { gains: List<Double> ->
+      val arr = FloatArray(gains.size) { gains[it].toFloat() }
+      DspEngine.getOrCreate(context).setEqGains(arr)
+    }
+    Function("dspSetKnob") { name: String, value: Double ->
+      val engine = DspEngine.getOrCreate(context)
+      when (name) {
+        "subBass" -> engine.setSubBass(value.toFloat())
+        "widener" -> engine.setWidener(value.toFloat())
+        "preAmp" -> engine.setPreAmp(value.toFloat())
+      }
+    }
+    Function("dspSetNightCinema") { enabled: Boolean ->
+      DspEngine.getOrCreate(context).setNightCinema(enabled)
+    }
+    Function("dspSetSpeakerSafe") { active: Boolean ->
+      DspEngine.getOrCreate(context).setSpeakerSafe(active)
+    }
+    Function("dspSetLimiter") { thresholdDb: Double, attackMs: Double, releaseMs: Double ->
+      DspEngine.getOrCreate(context)
+        .setLimiter(thresholdDb.toFloat(), attackMs.toFloat(), releaseMs.toFloat())
+    }
+
+    // endregion
+
+    // region visualizer
+
+    Function("startVisualizer") {
+      val bridge = VisualizerBridge.getOrCreate(context)
+      bridge.start()
+    }
+    Function("stopVisualizer") { VisualizerBridge.instance?.stop() }
+    Function("isVisualizerRunning") { VisualizerBridge.instance?.isStarted == true }
+
+    AsyncFunction("requestRecordAudioPermission") { promise: Promise ->
+      Permissions.askForPermissionsWithPermissionsManager(
+        appContext.permissions, promise, Manifest.permission.RECORD_AUDIO
+      )
+    }
+
+    // endregion
+
+    // region waveform
+
+    AsyncFunction("analyzeWaveform") { uri: String, bars: Int ->
+      WaveformDecoder.analyze(context, uri, bars)
+    }.runOnQueue(Queues.DEFAULT)
+
+    // endregion
+
+    // region devices & anti-kill
+
+    AsyncFunction<Map<String, Any?>>("getOutputDevice") {
+      btMonitor?.currentOutputInfo() ?: mapOf(
+        "name" to "Unknown output",
+        "isBuiltinSpeaker" to false,
+        "isBluetooth" to false,
+        "musungo" to false
+      )
+    }
+
+    AsyncFunction<Map<String, Any?>>("getAntiKillStatus") {
+      AntiKillEngine.status(context)
+    }
+
+    Function("openBatteryOptimizationSettings") {
+      AntiKillEngine.openBatteryOptimization(appContext.currentActivity, context)
+    }
+    Function("openNotificationSettings") {
+      AntiKillEngine.openNotificationSettings(appContext.currentActivity)
+    }
+    Function("openAutostartSettings") {
+      AntiKillEngine.openAutostartSettings(appContext.currentActivity, context)
+    }
+    Function("openBatterySaverSettings") {
+      AntiKillEngine.openBatterySaverSettings(appContext.currentActivity, context)
+    }
+
+    // endregion
+
+    // region share receiver
+
+    AsyncFunction<String?>("getSharedText") { pendingShareText }
+
+    Function("clearSharedText") { pendingShareText = null }
+
+    // endregion
+  }
+
+  // region service plumbing
+
+  private fun withMainService(op: (BTPlaybackService) -> Unit) {
+    mainHandler.post {
+      val service = boundService ?: BTPlaybackService.instance
+      if (service != null) {
+        op(service)
+        return@post
+      }
+      pendingOps.add(op)
+      startAndBindService()
+      mainHandler.postDelayed({ flushPendingIfReady() }, 250L)
+    }
+  }
+
+  private fun startAndBindService() {
+    val ctx = appContext.reactContext ?: return
+    val intent = Intent(ctx, BTPlaybackService::class.java).setAction(MediaSessionService.SERVICE_INTERFACE)
+    try {
+      ctx.startService(intent)
+    } catch (_: Exception) {
+      // Background start restrictions — retry once the app is interactive.
+    }
+    if (serviceConnection == null) {
+      val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+          boundService = (binder as BTPlaybackService.LocalBinder).getService()
+          flushPendingIfReady()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+          boundService = null
+        }
+      }
+      serviceConnection = conn
+      try {
+        ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE)
+      } catch (_: Exception) {
+      }
+    }
+    flushPendingIfReady()
+  }
+
+  private fun flushPendingIfReady() {
+    val service = boundService ?: BTPlaybackService.instance ?: return
+    while (pendingOps.isNotEmpty()) {
+      val op = pendingOps.removeFirst()
+      mainHandler.post { op(service) }
+    }
+  }
+
+  // endregion
+
+  // region listeners
+
+  private val serviceListener = object : BTPlaybackService.Listener {
+    override fun onPlaybackState(state: Map<String, Any?>) = sendEvent("onPlaybackState", state)
+    override fun onTrackChanged(item: Map<String, Any?>) = sendEvent("onTrackChanged", item)
+    override fun onMediaError(message: String) = sendEvent("onMediaError", mapOf("message" to message))
+    override fun onSleepTimerExpired() = sendEvent("onSleepTimerExpired", emptyMap<String, Any?>())
+    override fun onAudioSessionReady(sessionId: Int) =
+      sendEvent("onAudioSessionReady", mapOf("sessionId" to sessionId))
+  }
+
+  private val visualizerListener = object : VisualizerBridge.Listener {
+    override fun onFft(bins: FloatArray) = sendEvent("onFft", mapOf("bins" to bins))
+    override fun onVisualizerError(message: String) =
+      sendEvent("onVisualizerError", mapOf("message" to message))
+  }
+
+  private val monitorListener = object : BluetoothProfileMonitor.Listener {
+    override fun onMusungoDevice(name: String) = sendEvent("onMusungoDevice", mapOf("name" to name))
+    override fun onOutputDeviceChanged(name: String, isBuiltinSpeaker: Boolean, isBluetooth: Boolean) =
+      sendEvent(
+        "onOutputDeviceChanged",
+        mapOf(
+          "name" to name,
+          "isBuiltinSpeaker" to isBuiltinSpeaker,
+          "isBluetooth" to isBluetooth
+        )
+      )
+  }
+
+  // endregion
+
+  // region share
+
+  private fun captureShareIntent(intent: Intent?) {
+    if (intent == null) return
+    if (intent.action != Intent.ACTION_SEND) return
+    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+      ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+      ?: return
+    if (text.isBlank()) return
+    pendingShareText = text
+    sendEvent("onShareText", mapOf("text" to text))
+  }
+
+  // endregion
+
+  companion object {
+    @Volatile
+    private var pendingShareText: String? = null
+  }
+}
