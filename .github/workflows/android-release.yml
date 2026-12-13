@@ -133,6 +133,14 @@ jobs:
           free -h
           df -h /
 
+      - name: Diagnose engine dependencies
+        working-directory: android
+        run: |
+          ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath             2>/dev/null | grep -E "mlkit|nextlib|media3-ui|media3-exoplayer" | head -20 || true
+          echo "--- dependencyInsight mlkit ---"
+          ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit \
+            --configuration releaseCompileClasspath 2>&1 | head -30 || true
+
       - name: Build release APK
         working-directory: android
         timeout-minutes: 50

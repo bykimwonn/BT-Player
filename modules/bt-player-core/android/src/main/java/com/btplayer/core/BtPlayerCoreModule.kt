@@ -277,7 +277,7 @@ class BtPlayerCoreModule : Module() {
 
     // region engines 2-6 (native)
 
-  private val telemetryStore by lazy { TelemetryStore(reactContext) }
+  private val telemetryStore by lazy { TelemetryStore(context) }
 
   // Live-caption state (ENGINE 4 Mode B)
   private var speechRecognizer: android.speech.SpeechRecognizer? = null
@@ -385,19 +385,19 @@ class BtPlayerCoreModule : Module() {
   private fun startLiveTranslate(source: String): String {
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
       androidx.core.content.ContextCompat.checkSelfPermission(
-        reactContext, android.Manifest.permission.RECORD_AUDIO
+        context, android.Manifest.permission.RECORD_AUDIO
       )
     if (!granted) return "denied"
     liveSourceLang = if (source.isBlank()) "en" else source
-    reactContext.runOnUiThread {
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
       try {
         speechRecognizer?.destroy()
-        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(reactContext)) {
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
           sendEvent("onLiveCaption", mapOf("type" to "unavailable"))
           return@runOnUiThread
         }
         liveTranslateActive = true
-        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(reactContext)
+        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
         speechRecognizer = r
         r.setRecognitionListener(liveListener)
         r.startListening(liveIntent())
@@ -413,7 +413,7 @@ class BtPlayerCoreModule : Module() {
 
   private fun stopLiveTranslate(): String {
     liveTranslateActive = false
-    reactContext.runOnUiThread {
+    android.os.Handler(android.os.Looper.getMainLooper()).post {
       try { speechRecognizer?.destroy() } catch (_: Throwable) {}
       speechRecognizer = null
     }
@@ -423,7 +423,7 @@ class BtPlayerCoreModule : Module() {
   private fun writeSidecar(parentUri: String, fileName: String, text: String): String {
     if (android.os.Build.VERSION.SDK_INT < 29) return ""
     return try {
-      val cr = reactContext.contentResolver
+      val cr = context.contentResolver
       var relative: String? = null
       if (parentUri.startsWith("content://")) {
         cr.query(
@@ -476,7 +476,7 @@ class BtPlayerCoreModule : Module() {
     return try {
       val size: Long
       if (uriStr.startsWith("content://")) {
-        pfd = reactContext.contentResolver
+        pfd = context.contentResolver
           .openFileDescriptor(android.net.Uri.parse(uriStr), "r") ?: return ""
         channel = java.io.FileInputStream(pfd.fileDescriptor).channel
         size = pfd.statSize
@@ -555,7 +555,7 @@ class BtPlayerCoreModule : Module() {
       return ""
     }
     val totalSamples = (rate * durMs / 1000).toInt()
-    val outFile = java.io.File(reactContext.cacheDir, "identify_capture.wav")
+    val outFile = java.io.File(context.cacheDir, "identify_capture.wav")
     var samplesRead = 0
     try {
       rec.startRecording()
@@ -593,18 +593,18 @@ class BtPlayerCoreModule : Module() {
   }
 
   AsyncFunction("enterPip") {
-    val act = currentActivity
+    val act = appContext.currentActivity
     if (act == null) {
       "no-activity"
     } else {
-      reactContext.runOnUiThread { PiPHelper.maybeEnter(act) }
+      android.os.Handler(android.os.Looper.getMainLooper()).post { PiPHelper.maybeEnter(act) }
       "ok"
     }
   }
 
   // ── ENGINE 2: universal FFmpeg video engine ──
   AsyncFunction("videoOpen") { uri: String, autoplay: Boolean ->
-    VideoEngine.open(reactContext, uri, autoplay)
+    VideoEngine.open(context, uri, autoplay)
     "ok"
   }
 
@@ -663,7 +663,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 3: permanent offline lyrics cache (Android/media/<pkg>/Lyrics) ──
   AsyncFunction("saveAppFile") { fileName: String, text: String ->
     try {
-      val base = reactContext.getExternalMediaDir(null) ?: reactContext.filesDir
+      val base = context.getExternalMediaDir(null) ?: context.filesDir
       val dir = java.io.File(base, "Lyrics")
       if (!dir.exists()) dir.mkdirs()
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -678,7 +678,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("readAppFile") { fileName: String ->
     try {
-      val base = reactContext.getExternalMediaDir(null) ?: reactContext.filesDir
+      val base = context.getExternalMediaDir(null) ?: context.filesDir
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
       val f = java.io.File(base, "Lyrics", safe)
       if (f.exists()) f.readText(Charsets.UTF_8) else ""
@@ -693,7 +693,7 @@ class BtPlayerCoreModule : Module() {
   AsyncFunction("identifyCaptureMic") { seconds: Double ->
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
       androidx.core.content.ContextCompat.checkSelfPermission(
-        reactContext, android.Manifest.permission.RECORD_AUDIO
+        context, android.Manifest.permission.RECORD_AUDIO
       )
     if (granted) captureIdentifyWav(seconds) else "denied"
   }
