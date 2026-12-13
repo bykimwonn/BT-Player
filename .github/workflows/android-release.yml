@@ -88,10 +88,11 @@ jobs:
               echo "$KEY=$VAL" >> gradle.properties
             fi
           }
-          set_prop org.gradle.jvmargs "-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
-          set_prop org.gradle.workers.max 2
+          set_prop org.gradle.jvmargs "-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          set_prop org.gradle.workers.max 1
           set_prop org.gradle.parallel false
           set_prop kotlin.compiler.execution.strategy in-process
+          set_prop android.enableMinifyInReleaseBuilds false
           echo "--- gradle.properties ---"
           cat gradle.properties
 
@@ -129,25 +130,14 @@ jobs:
 
       - name: Build release APK
         working-directory: android
-        timeout-minutes: 40
+        timeout-minutes: 50
         env:
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          CMAKE_BUILD_PARALLEL_LEVEL: "1"
         run: |
           status=0
-          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=2 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
+          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           echo "gradle exit: $status"
           if [ "$status" -ne 0 ]; then
-            ERRORS=$(
-              {
-                grep -A12 "FAILURE:" "$RUNNER_TEMP/gradle.log" | head -16
-                echo '~~~~ log tail ~~~~'
-                tail -45 "$RUNNER_TEMP/gradle.log"
-              } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
-            )
-            if [ -z "$ERRORS" ]; then
-              ERRORS=$(tail -20 "$RUNNER_TEMP/gradle.log" | tr '\n' '|' | tr -d '\r' || true)
-            fi
-            echo "::error title=Gradle build failed::${ERRORS}"
             exit "$status"
           fi
           echo "assembleRelease OK"
@@ -174,6 +164,18 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f "$LOG" ]; then
+            ERRORS=$(
+              {
+                grep -A12 "FAILURE:" "$LOG" | head -16
+                echo '~~~~ log tail ~~~~'
+                tail -45 "$LOG"
+              } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
+            )
+            echo "::error title=Build failed (diagnostics)::${ERRORS:-gradle.log empty}"
+          else
+            echo "::error title=Build failed::gradle.log not found - build step died before starting gradle"
+          fi
           if [ -f "$LOG" ] && [ -n "$GH_PR_NUMBER" ]; then
             {
               echo "<details><summary>Gradle assembleRelease failure log</summary>"
