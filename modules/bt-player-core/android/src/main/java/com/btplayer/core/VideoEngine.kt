@@ -82,6 +82,14 @@ object VideoEngine {
     if (autoplay) p.play()
   }
 
+  fun setRate(rate: Float) {
+    try {
+      player?.setPlaybackSpeed(rate.coerceIn(0.25f, 4.0f))
+    } catch (t: Throwable) {
+      Log.w(TAG, "setRate failed", t)
+    }
+  }
+
   fun play() = player?.play()
   fun pause() = player?.pause()
   fun seek(ms: Long) = player?.seekTo(ms)

@@ -123,9 +123,14 @@ export const btPlayer = {
   videoSeek: (ms: number): Promise<void> => BtPlayerCore.videoSeek(ms),
   videoStop: (): Promise<void> => BtPlayerCore.videoStop(),
   videoRelease: (): Promise<void> => BtPlayerCore.videoRelease(),
-  videoState: (): Promise<{ positionMs: number; durationMs: number; isPlaying: boolean; ended: boolean }> =>
-    BtPlayerCore.videoState(),
-  videoTracks: (): Promise<
+  videoState: async (): Promise<{ positionMs: number; durationMs: number; isPlaying: boolean; ended: boolean }> =>
+    JSON.parse(await BtPlayerCore.videoState()) as {
+      positionMs: number;
+      durationMs: number;
+      isPlaying: boolean;
+      ended: boolean;
+    },
+  videoTracks: async (): Promise<
     Array<{
       groupIndex: number;
       type: 'AUDIO' | 'TEXT' | 'VIDEO' | 'OTHER';
@@ -133,14 +138,16 @@ export const btPlayer = {
       selected: boolean;
       tracks: Array<{ trackIndex: number; label: string }>;
     }>
-  > => BtPlayerCore.videoTracks(),
+  > => JSON.parse(await BtPlayerCore.videoTracks()),
   videoSelectAudio: (groupIndex: number, trackIndex: number): Promise<void> =>
     BtPlayerCore.videoSelectAudio(groupIndex, trackIndex),
+
+  videoSetRate: (rate: number): Promise<void> => BtPlayerCore.videoSetRate(rate),
 
   // — Engine 1: telemetry + daily auto-favorites —
   trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>
     BtPlayerCore.trackRecord(trackId, positionMs, durationMs),
-  dailyFavorites: (limit: number): Promise<
+  dailyFavorites: async (limit: number): Promise<
     Array<{
       trackId: string;
       playCount: number;
@@ -150,7 +157,7 @@ export const btPlayer = {
       bucket: string;
       score: number;
     }>
-  > => BtPlayerCore.dailyFavorites(limit),
+  > => JSON.parse(await BtPlayerCore.dailyFavorites(limit)),
 
   // — Engine 3/4: sidecar writes beside the original file —
   saveSidecarFile: (parentUri: string, fileName: string, text: string): Promise<string> =>

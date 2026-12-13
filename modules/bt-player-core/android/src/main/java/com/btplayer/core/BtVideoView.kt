@@ -35,6 +35,15 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
     )
   }
 
+  fun setFit(fit: String) {
+    try {
+      playerView.resizeMode =
+        if (fit == "cover") PlayerView.RESIZE_MODE_ZOOM else PlayerView.RESIZE_MODE_FIT
+    } catch (t: Throwable) {
+      Log.w("BtVideoView", "setFit failed", t)
+    }
+  }
+
   fun bind(active: Boolean) {
     try {
       if (active) {

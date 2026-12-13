@@ -633,6 +633,11 @@ class BtPlayerCoreModule : Module() {
     "ok"
   }
 
+  AsyncFunction("videoSetRate") { rate: Double ->
+    VideoEngine.setRate(rate.toFloat())
+    "ok"
+  }
+
   AsyncFunction("videoState") { VideoEngine.stateJson() }
 
   AsyncFunction("videoTracks") { VideoEngine.tracksJson() }
@@ -743,6 +748,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 2/6 surface: native FFmpeg video view hosted in React Native ──
   View(BtVideoView::class) {
     Prop("active") { view: BtVideoView, active: Boolean -> view.bind(active) }
+    Prop("contentFit") { view: BtVideoView, fit: String -> view.setFit(fit) }
   }
 
   // endregion

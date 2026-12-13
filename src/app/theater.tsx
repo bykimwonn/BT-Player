@@ -19,7 +19,8 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
+import { createTheaterPlayer } from '../services/nativeVideoPlayer';
+import { BtVideoView } from '../../modules/bt-player-core/src/index';
 import * as Brightness from 'expo-brightness';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -74,13 +75,14 @@ export default function TheaterScreen() {
 
   const [error, setError] = useState<string | null>(null);
 
-  const videoRef = useRef<React.ComponentRef<typeof VideoView>>(null);
+  // ENGINE 2: native FFmpeg player (NextLib renderers) behind the same API.
+  const player = useMemo(
+    () => createTheaterPlayer(item?.uri ?? '', true, speed),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [item?.uri]
+  );
 
-  const player = useVideoPlayer(item?.uri ?? null, (p: VideoPlayer) => {
-    p.timeUpdateEventInterval = 0.25;
-    p.play();
-    p.playbackRate = speed;
-  });
+  useEffect(() => () => player.release(), [player]);
 
   // — HUD auto-hide —
   const bumpHud = useCallback(() => {
@@ -479,14 +481,10 @@ export default function TheaterScreen() {
       <GestureDetector gesture={composed}>
         <View style={StyleSheet.absoluteFill}>
           <Animated.View style={[StyleSheet.absoluteFill, zoomStyle]}>
-            <VideoView
-              ref={videoRef}
-              player={player}
+            <BtVideoView
+              active
               style={StyleSheet.absoluteFill}
-              nativeControls={false}
               contentFit={contentFit}
-              surfaceType="textureView"
-              allowsPictureInPicture
             />
           </Animated.View>
 
