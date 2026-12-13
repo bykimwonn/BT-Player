@@ -1,7 +1,8 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
+import { LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { Canvas, Path, Skia, type SkPath } from '@shopify/react-native-skia';
 import { colors, fonts } from '../theme';
 import { EQ_LABELS } from '../stores/settingsStore';
 
@@ -12,6 +13,36 @@ type Props = {
 };
 
 const TRACK_H = 132;
+const PAD_X = 8; // must match styles.rack paddingHorizontal
+const PAD_Y = 14; // must match styles.rack paddingTop
+const BAND_W = 30; // must match styles.band width
+
+/** Catmull-Rom spline through the 10 band points, expressed as cubic beziers. */
+function buildSpline(gains: number[], rackWidth: number): SkPath | null {
+  if (rackWidth <= PAD_X * 2 + BAND_W * 10) return null;
+  const gap = (rackWidth - PAD_X * 2 - BAND_W * 10) / 9;
+  const pts = gains.map((g, i) => ({
+    x: PAD_X + i * (BAND_W + gap) + BAND_W / 2,
+    y: PAD_Y + ((12 - Math.max(-12, Math.min(12, g))) / 24) * TRACK_H,
+  }));
+  const path = Skia.PathBuilder.Make();
+  path.moveTo(pts[0].x, pts[0].y);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    path.cubicTo(
+      p1.x + (p2.x - p0.x) / 6,
+      p1.y + (p2.y - p0.y) / 6,
+      p2.x - (p3.x - p1.x) / 6,
+      p2.y - (p3.y - p1.y) / 6,
+      p2.x,
+      p2.y,
+    );
+  }
+  return path.build();
+}
 
 function Band({ label, gain, disabled, onCommit }: { label: string; gain: number; disabled?: boolean; onCommit: (g: number) => void }) {
   const value = useSharedValue(gain);
@@ -66,12 +97,17 @@ function Band({ label, gain, disabled, onCommit }: { label: string; gain: number
   );
 }
 
-/** 10-band EQ rack — drag each fader, ±12 dB. */
+/** 10-band EQ rack — drag each fader, ±12 dB, with a live spline over the faders. */
 export function EqBands({ gains, onChange, disabled }: Props) {
   // Corrupted persisted state must never take the render down: pad to 10 bands.
   const list: number[] = Array.isArray(gains) && gains.length >= 10 ? gains : new Array(10).fill(0);
+  const [rackW, setRackW] = useState(0);
+  const spline = useMemo(() => buildSpline(list, rackW), [list, rackW]);
+
+  const onRackLayout = (e: LayoutChangeEvent) => setRackW(e.nativeEvent.layout.width);
+
   return (
-    <View style={styles.rack}>
+    <View style={styles.rack} onLayout={onRackLayout}>
       {list.map((g, i) => (
         <Band
           key={EQ_LABELS[i]}
@@ -81,6 +117,14 @@ export function EqBands({ gains, onChange, disabled }: Props) {
           onCommit={(v) => onChange(i, v)}
         />
       ))}
+      {spline && rackW > 0 ? (
+        <View style={styles.splineLayer} pointerEvents="none">
+          <Canvas style={styles.splineCanvas}>
+            <Path path={spline} style="stroke" strokeWidth={2} color={colors.accent} opacity={0.92} />
+            <Path path={spline} style="stroke" strokeWidth={5} color={colors.accent} opacity={0.14} />
+          </Canvas>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -124,6 +168,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     borderWidth: 2,
     backgroundColor: colors.surfaceRaised,
+  },
+  splineLayer: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+  },
+  splineCanvas: {
+    flex: 1,
   },
   gain: { fontFamily: fonts.monoRegular, fontSize: 8, color: colors.textDim },
   label: { fontFamily: fonts.mono, fontSize: 7, color: colors.textFaint, letterSpacing: 0.5 },

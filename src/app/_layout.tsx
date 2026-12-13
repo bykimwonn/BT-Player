@@ -31,8 +31,12 @@ export default function RootLayout() {
   useEngineBootstrap();
 
   useEffect(() => {
-    const stop = startShareReceiver();
-    return stop;
+    try {
+      return startShareReceiver();
+    } catch (e) {
+      console.warn('[BTPlayer] share receiver failed', e);
+      return undefined;
+    }
   }, []);
 
   useEffect(() => {

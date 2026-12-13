@@ -10,6 +10,8 @@ const mmkvStorage = {
   removeItem: (name: string) => void mmkv.remove(name),
 };
 
+export type VizMode = 'full' | 'disc' | 'terrain' | 'ribbon';
+
 export type EQPresetId =
   | 'musungo'
   | 'amapiano'
@@ -73,6 +75,7 @@ export type SettingsState = {
   // appearance
   stageGyroTilt: boolean;
   stageTerrain: boolean;
+  vizMode: VizMode; // §4 visualizer modes — full / disc / terrain / ribbon
   reduceTransparency: boolean;
 };
 
@@ -158,6 +161,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
 
       stageGyroTilt: true,
       stageTerrain: true,
+      vizMode: 'full',
       reduceTransparency: false,
 
       set: (key, value) => set({ [key]: value } as Partial<SettingsState>),

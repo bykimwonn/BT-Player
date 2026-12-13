@@ -19,7 +19,12 @@ export function useEngineBootstrap(): void {
   useEffect(() => {
     if (engineStarted) return;
     engineStarted = true;
-    cleanupRef.current = subscribeAll();
+    try {
+      cleanupRef.current = subscribeAll();
+    } catch (e) {
+      // A single bad listener must never take down app launch.
+      console.warn('[BTPlayer] bootstrap subscribe failed', e);
+    }
     // Module 1 + 3: enable cookie persistence and push the persisted pool
     // guardrails into native prefs before any feed activity.
     void btPlayer.webSessionInit().catch(() => {});

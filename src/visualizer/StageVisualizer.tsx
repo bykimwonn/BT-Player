@@ -30,6 +30,12 @@ function avgRange(fft: Float32Array, from: number, to: number): number {
 export function StageVisualizer({ active = true }: { active?: boolean }) {
   const terrainOn = useSettings((s) => s.stageTerrain);
   const gyroOn = useSettings((s) => s.stageGyroTilt);
+  const mode = useSettings((s) => s.vizMode);
+  // §4 visualizer modes — gate which layers composite each frame.
+  const showDisc = mode === 'full' || mode === 'disc';
+  const showRibbon = mode === 'full' || mode === 'ribbon';
+  const showTerrain = terrainOn && (mode === 'full' || mode === 'terrain');
+  const showVu = mode === 'full';
 
   const activeRef = useRef(active);
   useEffect(() => {
@@ -217,24 +223,32 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
     <View style={StyleSheet.absoluteFill} pointerEvents="none">
       <Canvas style={StyleSheet.absoluteFill} onSize={size}>
         <Fill color={colors.bg} />
-        {discGlowEffect ? (
+        {showDisc && discGlowEffect ? (
           <Fill>
             <Shader source={discGlowEffect} uniforms={uniforms as never} />
           </Fill>
         ) : null}
         <Group transform={tiltTransform as never}>
-          {ribbonFieldEffect ? (
+          {showRibbon && ribbonFieldEffect ? (
             <Fill>
               <Shader source={ribbonFieldEffect} uniforms={uniforms as never} />
             </Fill>
           ) : null}
-          {terrainOn ? (
+          {showTerrain ? (
             <Path path={terrainPath as never} style="stroke" strokeWidth={1.2} color={colors.cyan} opacity={0.3} />
           ) : null}
-          <Path path={ribbonPath as never} style="fill" color={colors.cyan} opacity={0.16} />
-          <Path path={ribbonPath as never} style="stroke" strokeWidth={1.4} color={colors.cyan} opacity={0.9} />
-          <Path path={discPath as never} style="stroke" strokeWidth={1.6} color={colors.accent} opacity={0.95} />
-          <Path path={vuPath as never} style="fill" color={colors.accent} opacity={0.85} />
+          {showRibbon ? (
+            <>
+              <Path path={ribbonPath as never} style="fill" color={colors.cyan} opacity={0.16} />
+              <Path path={ribbonPath as never} style="stroke" strokeWidth={1.4} color={colors.cyan} opacity={0.9} />
+            </>
+          ) : null}
+          {showDisc ? (
+            <Path path={discPath as never} style="stroke" strokeWidth={1.6} color={colors.accent} opacity={0.95} />
+          ) : null}
+          {showVu ? (
+            <Path path={vuPath as never} style="fill" color={colors.accent} opacity={0.85} />
+          ) : null}
         </Group>
       </Canvas>
     </View>

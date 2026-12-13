@@ -61,22 +61,33 @@ class BtPlayerCoreModule : Module() {
     )
 
     OnCreate {
-      installCrashHandler()
-      BTPlaybackService.listener = serviceListener
-      VisualizerBridge.getOrCreate(context).listener = visualizerListener
-      btMonitor = BluetoothProfileMonitor(context).also {
-        it.listener = monitorListener
-        it.start()
+      // §1 rule: no unguarded native calls on the boot path — one failing
+      // initializer must never take the whole module down (it would white-loop
+      // the app at launch). Everything is best-effort; failures land in logcat.
+      try {
+        installCrashHandler()
+      } catch (t: Throwable) {
+        Log.e("BtPlayerCore", "installCrashHandler failed", t)
       }
-      // Surface a share payload that launched the app.
-      appContext.currentActivity?.intent?.let { intent -> captureShareIntent(intent) }
-      // Module 3: rolling offline pool + connectivity-driven refill.
-      RollingPool.onNeedsRefill = {
-        sendEvent("onPoolNeedsRefill", emptyMap())
+      try {
+        BTPlaybackService.listener = serviceListener
+        VisualizerBridge.getOrCreate(context).listener = visualizerListener
+        btMonitor = BluetoothProfileMonitor(context).also {
+          it.listener = monitorListener
+          it.start()
+        }
+        // Surface a share payload that launched the app.
+        appContext.currentActivity?.intent?.let { intent -> captureShareIntent(intent) }
+        // Module 3: rolling offline pool + connectivity-driven refill.
+        RollingPool.onNeedsRefill = {
+          sendEvent("onPoolNeedsRefill", emptyMap())
+        }
+        RollingPool.start(context)
+        VideoEngine.listener = { m -> sendEvent("onVideoState", m) }
+        PiPHelper.actionListener = { a -> sendEvent("onPipAction", mapOf("action" to a)) }
+      } catch (t: Throwable) {
+        Log.e("BtPlayerCore", "OnCreate init failed", t)
       }
-      RollingPool.start(context)
-      VideoEngine.listener = { m -> sendEvent("onVideoState", m) }
-      PiPHelper.actionListener = { a -> sendEvent("onPipAction", mapOf("action" to a)) }
     }
 
     OnDestroy {
@@ -996,15 +1007,30 @@ class BtPlayerCoreModule : Module() {
       } catch (_: Throwable) {
       }
       // Recover the UI: enqueue a fresh launch, then restart the process so
-      // the system hosts the new activity in a clean process.
+      // the system hosts the new activity in a clean process. Rate-limited to
+      // 3 relaunches per 60s so a startup crash can't blink-loop the device —
+      // after that we keep logging but stop restarting.
       try {
-        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
-          addFlags(
-            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-              android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
-          )
+        val prefs = context.getSharedPreferences("bt_crash_guard", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val windowStart = prefs.getLong("windowStart", 0L)
+        val fresh = now - windowStart > 60_000L
+        val count = if (fresh) 1 else prefs.getInt("count", 0) + 1
+        prefs.edit()
+          .putLong("windowStart", if (fresh) now else windowStart)
+          .putInt("count", count)
+          .apply()
+        if (count <= 3) {
+          val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            addFlags(
+              android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+            )
+          }
+          if (intent != null) context.startActivity(intent)
+        } else {
+          Log.e("BtPlayerCore", "crash loop detected ($count in 60s) — suppressing relaunch")
         }
-        if (intent != null) context.startActivity(intent)
       } catch (_: Throwable) {
       }
       try {

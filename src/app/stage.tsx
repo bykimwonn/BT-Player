@@ -69,6 +69,7 @@ export default function StageScreen() {
   const preset = useSettings((s) => s.activePreset);
   const volume = useSettings((s) => s.volumePercent);
   const setSetting = useSettings((s) => s.set);
+  const vizMode = useSettings((s) => s.vizMode);
   const [sleepMenu, setSleepMenu] = useState(false);
 
   useEffect(() => {
@@ -111,6 +112,17 @@ export default function StageScreen() {
               size={18}
               color={lyricsOpen ? colors.accent : colors.textDim}
             />
+          </Pressable>
+          <Pressable
+            style={[styles.iconBtn, vizMode !== 'full' && styles.iconBtnOn]}
+            hitSlop={10}
+            onPress={() => {
+              const order = (['full', 'disc', 'terrain', 'ribbon'] as const);
+              const next = order[(order.indexOf(vizMode) + 1) % order.length];
+              setSetting('vizMode', next);
+            }}
+          >
+            <Ionicons name="color-filter-outline" size={18} color={vizMode !== 'full' ? colors.accent : colors.textDim} />
           </Pressable>
           <Pressable style={styles.iconBtn} onPress={() => router.push('/dsp')} hitSlop={10}>
             <Ionicons name="options-outline" size={19} color={colors.cyan} />
