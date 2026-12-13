@@ -129,7 +129,7 @@ object VideoEngine {
         val o = JSONObject()
           .put("groupIndex", gi)
           .put("type", type)
-          .put("name", group.name ?: "")
+          .put("name", group.mediaTrackGroup.name ?: "")
           .put("selected", group.isSelected)
         val arr = JSONArray()
         val mtg = group.mediaTrackGroup

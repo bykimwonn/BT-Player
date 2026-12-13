@@ -12,6 +12,7 @@ import java.net.URL
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -277,20 +278,20 @@ class BtPlayerCoreModule : Module() {
 
     // region engines 2-6 (native)
 
-  private val telemetryStore by lazy { TelemetryStore(context) }
+  val telemetryStore by lazy { TelemetryStore(context) }
 
   // Live-caption state (ENGINE 4 Mode B)
-  private var speechRecognizer: android.speech.SpeechRecognizer? = null
-  private var liveTranslateActive = false
-  private var liveSourceLang = "en"
+  var speechRecognizer: android.speech.SpeechRecognizer? = null
+  var liveTranslateActive = false
+  var liveSourceLang = "en"
 
-  private fun mlkitOptions(source: String, target: String): TranslatorOptions {
+  fun mlkitOptions(source: String, target: String): TranslatorOptions {
     val src = if (source.isBlank()) "en" else source
     val tgt = if (target.isBlank()) "en" else target
     return TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
   }
 
-  private fun liveIntent(): Intent =
+  fun liveIntent(): Intent =
     Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
       putExtra(
         android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -303,7 +304,7 @@ class BtPlayerCoreModule : Module() {
       putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     }
 
-  private fun restartListening(delayMs: Long) {
+  fun restartListening(delayMs: Long) {
     android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
       if (liveTranslateActive) {
         try { speechRecognizer?.startListening(liveIntent()) } catch (_: Throwable) {}
@@ -311,7 +312,7 @@ class BtPlayerCoreModule : Module() {
     }, delayMs)
   }
 
-  private fun dispatchLive(original: String) {
+  fun dispatchLive(original: String) {
     if (original.isBlank()) return
     try {
       val src = if (liveSourceLang.isNotBlank()) {
@@ -357,7 +358,7 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  private val liveListener = object : android.speech.RecognitionListener {
+  val liveListener = object : android.speech.RecognitionListener {
     override fun onPartialResults(partialResults: Bundle?) {
       val list =
         partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
@@ -382,7 +383,7 @@ class BtPlayerCoreModule : Module() {
     override fun onEvent(eventType: Int, params: Bundle?) {}
   }
 
-  private fun startLiveTranslate(source: String): String {
+  fun startLiveTranslate(source: String): String {
     val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
       androidx.core.content.ContextCompat.checkSelfPermission(
         context, android.Manifest.permission.RECORD_AUDIO
@@ -411,7 +412,7 @@ class BtPlayerCoreModule : Module() {
     return "ok"
   }
 
-  private fun stopLiveTranslate(): String {
+  fun stopLiveTranslate(): String {
     liveTranslateActive = false
     android.os.Handler(android.os.Looper.getMainLooper()).post {
       try { speechRecognizer?.destroy() } catch (_: Throwable) {}
@@ -420,7 +421,7 @@ class BtPlayerCoreModule : Module() {
     return "ok"
   }
 
-  private fun writeSidecar(parentUri: String, fileName: String, text: String): String {
+  fun writeSidecar(parentUri: String, fileName: String, text: String): String {
     if (android.os.Build.VERSION.SDK_INT < 29) return ""
     return try {
       val cr = context.contentResolver
@@ -470,16 +471,17 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  private fun osdbHash(uriStr: String): String {
+  fun osdbHash(uriStr: String): String {
     var channel: java.nio.channels.FileChannel? = null
     var pfd: android.os.ParcelFileDescriptor? = null
     return try {
       val size: Long
       if (uriStr.startsWith("content://")) {
-        pfd = context.contentResolver
+        val descriptor = context.contentResolver
           .openFileDescriptor(android.net.Uri.parse(uriStr), "r") ?: return ""
-        channel = java.io.FileInputStream(pfd.fileDescriptor).channel
-        size = pfd.statSize
+        pfd = descriptor
+        channel = java.io.FileInputStream(descriptor.fileDescriptor).channel
+        size = descriptor.statSize
       } else {
         val path = uriStr.removePrefix("file://")
         channel = java.io.FileInputStream(path).channel
@@ -518,7 +520,7 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  private fun wavHeader(rate: Int, dataLen: Int): ByteArray {
+  fun wavHeader(rate: Int, dataLen: Int): ByteArray {
     val h = java.io.ByteArrayOutputStream(44)
     fun str(v: String) { h.write(v.toByteArray(Charsets.US_ASCII)) }
     fun u32(v: Int) {
@@ -532,7 +534,7 @@ class BtPlayerCoreModule : Module() {
     return h.toByteArray()
   }
 
-  private fun captureIdentifyWav(seconds: Double): String {
+  fun captureIdentifyWav(seconds: Double): String {
     val rate = 16000
     val durMs = (seconds.coerceIn(3.0, 12.0) * 1000).toLong()
     val minBuf = android.media.AudioRecord.getMinBufferSize(
