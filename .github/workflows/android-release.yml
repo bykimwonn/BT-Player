@@ -198,13 +198,9 @@ jobs:
                       ms.each { mm ->
                         try {
                           def v = mm.invoke(t)
-                          if (v instanceof Iterable || v instanceof java.io.FileCollection) {
-                            def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
-                            def mln = names.findAll { it.toLowerCase().contains("mlkit") }
-                            logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
-                          } else {
-                            logger.lifecycle("KCP-M " + mm.name + " -> " + v)
-                          }
+                          def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
+                          def mln = names.findAll { it.toLowerCase().contains("mlkit") }
+                          logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
                         } catch (Throwable e2) {
                           logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
                         }
