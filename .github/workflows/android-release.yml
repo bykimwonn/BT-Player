@@ -33,6 +33,12 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: Native contract test (catches null.catch crash class)
+        run: node scripts/verify-native-contract.mjs
+
+      - name: Lint
+        run: npx expo lint
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

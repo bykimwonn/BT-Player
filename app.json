@@ -10,7 +10,7 @@
     "newArchEnabled": true,
     "backgroundColor": "#07080A",
     "splash": {
-      "image": "./assets/icon.png",
+      "image": "./assets/splash.png",
       "resizeMode": "contain",
       "backgroundColor": "#07080A"
     },

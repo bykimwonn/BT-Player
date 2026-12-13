@@ -97,9 +97,17 @@ export const btPlayer = {
   getAlbumArt: (uri: string): Promise<string | null> => BtPlayerCore.getAlbumArt(uri),
 
   // — connected accounts (Module 1) —
-  webSessionInit: (): Promise<void> => BtPlayerCore.webSessionInit(),
-  webSessionFlush: (): Promise<void> => BtPlayerCore.webSessionFlush(),
-  webSessionClear: (service: string): Promise<void> => BtPlayerCore.webSessionClear(service),
+  // Native side is a SYNC Function (returns null) — must be adapted to a
+  // real Promise or `.catch` on the result crashes the app (null.catch).
+  webSessionInit: async (): Promise<void> => {
+    BtPlayerCore.webSessionInit();
+  },
+  webSessionFlush: async (): Promise<void> => {
+    BtPlayerCore.webSessionFlush();
+  },
+  webSessionClear: async (service: string): Promise<void> => {
+    BtPlayerCore.webSessionClear(service);
+  },
   webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
   webFetch: (url: string): Promise<string> => BtPlayerCore.webFetch(url),
 
@@ -194,7 +202,9 @@ export const btPlayer = {
 
   // — share receiver —
   getSharedText: (): Promise<string | null> => BtPlayerCore.getSharedText(),
-  clearSharedText: () => BtPlayerCore.clearSharedText(),
+  clearSharedText: (): void => {
+    BtPlayerCore.clearSharedText();
+  },
 
   // — events —
   onPlaybackState: (cb: (state: PlaybackState) => void): EventSubscription =>

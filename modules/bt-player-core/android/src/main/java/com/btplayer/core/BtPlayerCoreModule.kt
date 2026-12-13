@@ -1016,10 +1016,12 @@ class BtPlayerCoreModule : Module() {
         val windowStart = prefs.getLong("windowStart", 0L)
         val fresh = now - windowStart > 60_000L
         val count = if (fresh) 1 else prefs.getInt("count", 0) + 1
+        // commit() (not apply()): we killProcess immediately after, which would
+        // discard an async apply() and defeat the rate limit.
         prefs.edit()
           .putLong("windowStart", if (fresh) now else windowStart)
           .putInt("count", count)
-          .apply()
+          .commit()
         if (count <= 3) {
           val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             addFlags(
