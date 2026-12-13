@@ -31,9 +31,11 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.cache.StandaloneDatabaseProvider
+import androidx.media3.datasource.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import android.util.Log
 import java.io.File
 import org.json.JSONArray
@@ -593,4 +595,10 @@ private class HybridMediaSourceFactory(
   }
 
   override fun getSupportedTypes(): IntArray = intArrayOf(C.TYPE_OTHER)
+
+  // Fluent factory config is a no-op here: both delegate factories keep
+  // media3 defaults (no DRM, standard retry policy).
+  override fun setDrmSessionManagerProvider(p0: DrmSessionManagerProvider): MediaSource.Factory = this
+
+  override fun setLoadErrorHandlingPolicy(p0: LoadErrorHandlingPolicy): MediaSource.Factory = this
 }

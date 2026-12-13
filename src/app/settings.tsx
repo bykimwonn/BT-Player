@@ -274,7 +274,8 @@ export default function SettingsScreen() {
                     const set = useSettings.getState().set;
                     set('youtubeConnected', false);
                     if (s.feedWebSource === 'youtube') set('feedWebSource', null);
-                    setSession((v) => ({ ...v, youtube: false }));
+                    // removeAllCookies wipes every service — re-check both.
+                    void refreshSessions();
                   });
                 }}
               >
@@ -301,7 +302,7 @@ export default function SettingsScreen() {
                     const set = useSettings.getState().set;
                     set('tiktokConnected', false);
                     if (s.feedWebSource === 'tiktok') set('feedWebSource', null);
-                    setSession((v) => ({ ...v, tiktok: false }));
+                    void refreshSessions();
                   });
                 }}
               >

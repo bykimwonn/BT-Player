@@ -299,28 +299,17 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  /** Per-service sign-out: strip that service's cookies only, then flush. */
+  /**
+   * Sign-out per spec: `removeAllCookies(null)` + flush — the instant privacy
+   * reset. `service` selects which badge JS refreshes afterwards.
+   */
   Function("webSessionClear") { service: String ->
     try {
       val cm = android.webkit.CookieManager.getInstance()
-      val urls = when (service) {
-        "youtube" -> arrayOf(
-          "https://www.youtube.com",
-          "https://music.youtube.com",
-          "https://accounts.google.com"
-        )
-        "tiktok" -> arrayOf("https://www.tiktok.com")
-        else -> arrayOf(
-          "https://www.youtube.com",
-          "https://music.youtube.com",
-          "https://accounts.google.com",
-          "https://www.tiktok.com"
-        )
-      }
-      for (u in urls) cm.removeCookie(u)
+      cm.removeAllCookies(null)
       cm.flush()
     } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "webSessionClear failed", t)
+      Log.w("BtPlayerCore", "webSessionClear($service) failed", t)
     }
   }
 

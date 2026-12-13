@@ -20,7 +20,6 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.CoroutineWorker
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.io.File
 import java.io.FileOutputStream
@@ -702,9 +701,13 @@ object RollingPool {
 class PoolRefillWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
     return try {
-      coroutineScope {
-        val jobs = List(3) { async { RollingPool.drainQueue() } }
-        awaitAll(jobs)
+      coroutineScope<Unit> {
+        val a = async<Int> { RollingPool.drainQueue() }
+        val b = async<Int> { RollingPool.drainQueue() }
+        val c = async<Int> { RollingPool.drainQueue() }
+        a.await()
+        b.await()
+        c.await()
       }
       // Requeue only while real downloads remain — never idle-loop on deficit
       // (fresh candidates arrive via addCandidates / onNeedsRefill).
