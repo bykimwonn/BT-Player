@@ -273,7 +273,6 @@ class BtPlayerCoreModule : Module() {
     Function("clearSharedText") { pendingShareText = null }
 
     // endregion
-  }
 
   // region connected accounts (Module 1)
 
@@ -491,6 +490,8 @@ class BtPlayerCoreModule : Module() {
   }
 
   // endregion
+
+  }
 
   // region crash recovery
 
