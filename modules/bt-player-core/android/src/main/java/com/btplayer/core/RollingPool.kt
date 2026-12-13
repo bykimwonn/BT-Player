@@ -19,6 +19,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.CoroutineWorker
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -283,6 +286,7 @@ object RollingPool {
     try {
       saveCurrentIndex(currentIndex)
       database().update(
+        "rolling_feed_pool",
         ContentValues().apply {
           put("status", STATUS_WATCHED)
           put("watched_at_index", currentIndex)
@@ -298,6 +302,7 @@ object RollingPool {
   fun setPinned(videoId: String, pinned: Boolean) {
     try {
       database().update(
+        "rolling_feed_pool",
         ContentValues().apply { put("is_pinned", if (pinned) 1 else 0) },
         "video_id=?",
         arrayOf(videoId)
@@ -348,6 +353,7 @@ object RollingPool {
         } catch (_: Throwable) {
         }
         db.update(
+          "rolling_feed_pool",
           ContentValues().apply {
             put("status", STATUS_PURGED)
             putNull("local_file_path")
@@ -493,6 +499,7 @@ object RollingPool {
         val claimed = row ?: null
         if (claimed != null) {
           val n = db.update(
+            "rolling_feed_pool",
             ContentValues().apply { put("status", STATUS_DOWNLOADING) },
             "video_id=? AND status=?",
             arrayOf(claimed.videoId, STATUS_QUEUED)
@@ -579,6 +586,7 @@ object RollingPool {
   private fun finalizeRow(videoId: String, file: File, size: Long) {
     try {
       database().update(
+        "rolling_feed_pool",
         ContentValues().apply {
           put("status", STATUS_READY)
           put("local_file_path", file.absolutePath)
@@ -638,6 +646,7 @@ object RollingPool {
         arrayOf(videoId)
       ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return null
       db.update(
+        "rolling_feed_pool",
         ContentValues().apply { put("status", STATUS_DOWNLOADING) },
         "video_id=? AND status!=?",
         arrayOf(videoId, STATUS_READY)
@@ -693,11 +702,9 @@ object RollingPool {
 class PoolRefillWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
     return try {
-      kotlinx.coroutines.coroutineScope {
-        val jobs = (0 until 3).map {
-          kotlinx.coroutines.async { RollingPool.drainQueue() }
-        }
-        kotlinx.coroutines.awaitAll(jobs)
+      coroutineScope {
+        val jobs = List(3) { async { RollingPool.drainQueue() } }
+        awaitAll(jobs)
       }
       // Requeue only while real downloads remain — never idle-loop on deficit
       // (fresh candidates arrive via addCandidates / onNeedsRefill).
