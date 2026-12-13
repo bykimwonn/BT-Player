@@ -273,9 +273,9 @@ class BtPlayerCoreModule : Module() {
    * `RELATIVE_PATH` (e.g. `Music/`), chunked to stay under SQLite's bound
    * parameter limit. Never rejects — resolves to an empty map on failure.
    */
-  AsyncFunction("getAssetFolders") { ids: List<String>, promise: Promise ->
+  AsyncFunction("getAssetFolders") { ids: List<String> ->
+    val out = java.util.HashMap<String, String>()
     try {
-      val out = java.util.HashMap<String, String>()
       val uri = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
       val projection = arrayOf(
         android.provider.MediaStore.Audio.Media._ID,
@@ -294,11 +294,10 @@ class BtPlayerCoreModule : Module() {
           }
         }
       }
-      promise.resolve(out)
     } catch (t: Throwable) {
       Log.w("BtPlayerCore", "getAssetFolders failed", t)
-      promise.resolve(java.util.HashMap<String, String>())
     }
+    out
   }
 
   /**
@@ -306,7 +305,7 @@ class BtPlayerCoreModule : Module() {
    * picture to `cacheDir/albumart/<hash>.jpg` and resolves its content URI.
    * Resolves null when a file has no embedded picture — never throws.
    */
-  AsyncFunction("getAlbumArt") { uriString: String, promise: Promise ->
+  AsyncFunction("getAlbumArt") { uriString: String ->
     try {
       val retriever = android.media.MediaMetadataRetriever()
       retriever.setDataSource(context, android.net.Uri.parse(uriString))
@@ -319,19 +318,19 @@ class BtPlayerCoreModule : Module() {
         }
       }
       if (picture == null || picture.isEmpty()) {
-        promise.resolve(null)
-        return@AsyncFunction
+        null
+      } else {
+        val dir = java.io.File(context.cacheDir, "albumart")
+        dir.mkdirs()
+        val file = java.io.File(dir, Integer.toHexString(uriString.hashCode()) + ".jpg")
+        if (!file.exists() || file.length() == 0L) {
+          file.writeBytes(picture)
+        }
+        android.net.Uri.fromFile(file).toString()
       }
-      val dir = java.io.File(context.cacheDir, "albumart")
-      dir.mkdirs()
-      val file = java.io.File(dir, Integer.toHexString(uriString.hashCode()) + ".jpg")
-      if (!file.exists() || file.length() == 0L) {
-        file.writeBytes(picture)
-      }
-      promise.resolve(android.net.Uri.fromFile(file).toString())
     } catch (t: Throwable) {
       Log.w("BtPlayerCore", "getAlbumArt failed", t)
-      promise.resolve(null)
+      null
     }
   }
 
