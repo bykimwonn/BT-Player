@@ -180,16 +180,18 @@ jobs:
           cat > /tmp/kotlincp.gradle <<'GRADLE'
           allprojects { proj ->
             proj.afterEvaluate {
-              proj.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach { t ->
-                t.doFirst {
-                  try {
-                    def files = t.classpath.files
-                    def ml = files.findAll { it.name.toLowerCase().contains("mlkit") }
-                    logger.lifecycle("KCP-SIZE: " + files.size() + " MLKIT: " + ml.collect { it.name })
-                    def sample = files.findAll { it.name.contains("translate") || it.name.contains("language-id") }
-                    sample.each { f -> logger.lifecycle("KCP-NAME: " + f.name + " exists=" + f.exists() + " len=" + f.length()) }
-                  } catch (Throwable e) {
-                    logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+              proj.tasks.configureEach { t ->
+                if (t.getClass().getName().contains("KotlinCompile")) {
+                  t.doFirst {
+                    try {
+                      def files = t.classpath.files
+                      def ml = files.findAll { it.name.toLowerCase().contains("mlkit") }
+                      logger.lifecycle("KCP-SIZE: " + files.size() + " MLKIT: " + ml.collect { it.name })
+                      def sample = files.findAll { it.name.contains("translate") || it.name.contains("language-id") || it.name.contains("common-18") }
+                      sample.each { f -> logger.lifecycle("KCP-NAME: " + f.name + " exists=" + f.exists() + " len=" + f.length()) }
+                    } catch (Throwable e) {
+                      logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+                    }
                   }
                 }
               }
