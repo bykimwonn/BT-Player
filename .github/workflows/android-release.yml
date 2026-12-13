@@ -177,7 +177,26 @@ jobs:
             done
           ) &
           HEARTBEAT=$!
-          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
+          cat > /tmp/kotlincp.gradle <<'GRADLE'
+          allprojects { proj ->
+            proj.afterEvaluate {
+              proj.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach { t ->
+                t.doFirst {
+                  try {
+                    def files = t.classpath.files
+                    def ml = files.findAll { it.name.toLowerCase().contains("mlkit") }
+                    logger.lifecycle("KCP-SIZE: " + files.size() + " MLKIT: " + ml.collect { it.name })
+                    def sample = files.findAll { it.name.contains("translate") || it.name.contains("language-id") }
+                    sample.each { f -> logger.lifecycle("KCP-NAME: " + f.name + " exists=" + f.exists() + " len=" + f.length()) }
+                  } catch (Throwable e) {
+                    logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+          nice -n 5 ./gradlew assembleRelease -I /tmp/kotlincp.gradle --console=plain --max-workers=1 \
             -Pkotlin.compiler.execution.strategy=in-process > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           kill "$HEARTBEAT" 2>/dev/null || true
           wait "$HEARTBEAT" 2>/dev/null || true
@@ -201,6 +220,8 @@ jobs:
             echo "### Build diagnostics"
             echo '```'
             if [ -f "$LOG" ]; then
+              echo '--- kotlin classpath hook ---'
+              grep -E "KCP-" "$LOG" | head -10
               echo '--- FIRST kotlin errors ---'
               grep -E "e: file" "$LOG" | head -40
               echo '--- FAILURE block ---'
@@ -261,6 +282,7 @@ jobs:
           if [ -f "$LOG" ]; then
             ERRORS=$(
               {
+                grep -E "KCP-" "$LOG" | head -6
                 grep -E "e: file" "$LOG" | head -25
                 echo '~~~~ FAILURE ~~~~'
                 grep -A8 "FAILURE:" "$LOG" | head -12
