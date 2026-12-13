@@ -97,11 +97,23 @@ jobs:
 
       - name: Add swap space (prevent OOM kills)
         run: |
-          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+          set -o pipefail
+          L="$RUNNER_TEMP/swap.log"
+          if ! sudo fallocate -l 8G /swapfile 2>&1 | tee "$L"; then
+            echo "::error title=swap fallocate failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
           sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          if ! sudo mkswap /swapfile 2>&1 | tee -a "$L"; then
+            echo "::error title=swap mkswap failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
+          if ! sudo swapon /swapfile 2>&1 | tee -a "$L"; then
+            echo "::error title=swap swapon failed::$(tr '\n' '|' < "$L" | tail -c 700)"
+            exit 1
+          fi
           free -h
+          df -h /
 
       - name: Build release APK
         working-directory: android
