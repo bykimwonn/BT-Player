@@ -4,7 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.util.Log
 import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.translate.TranslatorOptions
+import com.google.mlkit.nl.translate.TranslatorOptions
 import java.net.HttpURLConnection
 import java.net.URL
 import android.content.Context
@@ -317,7 +317,7 @@ class BtPlayerCoreModule : Module() {
         liveSourceLang
       } else {
         try {
-          val id = com.google.mlkit.languageid.LanguageIdentification.getClient()
+          val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
           val lang = com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(original))
           id.close()
           if (lang == "und") "" else lang
@@ -332,7 +332,7 @@ class BtPlayerCoreModule : Module() {
         )
         return
       }
-      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(src, "en"))
+      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(src, "en"))
       translator.translate(original)
         .addOnSuccessListener { translated ->
           sendEvent(
@@ -700,7 +700,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 4: ML Kit on-device translation ──
   AsyncFunction("translatePrepare") { source: String, target: String ->
     try {
-      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(source, target))
+      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
       try {
         val ok = com.google.android.gms.tasks.Tasks.await(
           translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
@@ -716,7 +716,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("translateText") { text: String, source: String, target: String ->
     try {
-      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(source, target))
+      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
       try {
         com.google.android.gms.tasks.Tasks.await(translator.translate(text))
       } finally {
@@ -729,7 +729,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("translateDetect") { text: String ->
     try {
-      val id = com.google.mlkit.languageid.LanguageIdentification.getClient()
+      val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
       try {
         com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
       } finally {
