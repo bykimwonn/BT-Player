@@ -99,6 +99,18 @@ jobs:
         run: |
           set -o pipefail
           L="$RUNNER_TEMP/swap.log"
+          {
+            echo "--- free ---"; free -h
+            echo "--- swapon ---"; swapon --show
+            echo "--- cgroup memory.max ---"; cat /sys/fs/cgroup/memory.max 2>/dev/null || true
+            echo "--- df / ---"; df -h /
+          } > "$RUNNER_TEMP/meminfo.txt" 2>&1 || true
+          echo "::notice title=Runner memory::$(tr '\n' ';' < "$RUNNER_TEMP/meminfo.txt" | tail -c 600)"
+          if swapon --show 2>/dev/null | grep -q .; then
+            echo "swap already active - skipping creation"
+            exit 0
+          fi
+          sudo rm -f /swapfile
           if ! sudo fallocate -l 8G /swapfile 2>&1 | tee "$L"; then
             echo "::error title=swap fallocate failed::$(tr '\n' '|' < "$L" | tail -c 700)"
             exit 1
