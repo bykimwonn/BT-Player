@@ -138,10 +138,15 @@ jobs:
         run: |
           OUT="$GITHUB_WORKSPACE/engine-deps.txt"
           {
-            echo "=== releaseCompileClasspath (engine deps) ==="
+            echo "=== engine deps on classpath ==="
             ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|nextlib|media3-ui|media3-exoplayer" | head -20
-            echo "=== dependencyInsight com.google.mlkit ==="
-            ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit --configuration releaseCompileClasspath 2>&1 | head -40
+            echo "=== mlkit files in gradle cache ==="
+            find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -25
+            echo "=== aar class contents ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR: $(basename "$a")"
+              unzip -p "$a" classes.jar > /tmp/cj_$(basename "$a").jar 2>/dev/null && unzip -l /tmp/cj_$(basename "$a").jar | grep -E "Translation.class|LanguageIdentification.class|TranslatorOptions.class|DownloadConditions.class" || echo "(classes.jar missing or no match)"
+            done
           } > "$OUT" 2>&1 || true
           tr '\n' '|' < "$OUT" | head -c 3000 > "$OUT.oneline"
           echo "::notice title=Engine dependency diagnostics::$(cat "$OUT.oneline")"
@@ -196,6 +201,9 @@ jobs:
             echo "### Build diagnostics"
             echo '```'
             if [ -f "$LOG" ]; then
+              echo '--- FIRST kotlin errors ---'
+              grep -E "e: file" "$LOG" | head -40
+              echo '--- FAILURE block ---'
               grep -A12 "FAILURE:" "$LOG" | head -40
               echo '--- last 80 lines ---'
               tail -80 "$LOG"
@@ -207,9 +215,9 @@ jobs:
           if [ -f "$LOG" ]; then
             ERRORS=$(
               {
-                grep -A12 "FAILURE:" "$LOG" | head -16
-                echo '~~~~ log tail ~~~~'
-                tail -45 "$LOG"
+                grep -E "e: file" "$LOG" | head -25
+                echo '~~~~ FAILURE ~~~~'
+                grep -A8 "FAILURE:" "$LOG" | head -12
               } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
             )
             echo "::error title=Build failed (diagnostics)::${ERRORS:-gradle.log empty}"

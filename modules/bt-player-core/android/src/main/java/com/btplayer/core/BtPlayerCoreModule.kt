@@ -4,9 +4,7 @@ import android.Manifest
 import android.content.ComponentName
 import android.util.Log
 import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.languageid.LanguageIdentification
 import com.google.mlkit.translate.TranslatorOptions
-import com.google.mlkit.translate.Translation
 import java.net.HttpURLConnection
 import java.net.URL
 import android.content.Context
@@ -319,7 +317,7 @@ class BtPlayerCoreModule : Module() {
         liveSourceLang
       } else {
         try {
-          val id = LanguageIdentification.getClient()
+          val id = com.google.mlkit.languageid.LanguageIdentification.getClient()
           val lang = com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(original))
           id.close()
           if (lang == "und") "" else lang
@@ -334,7 +332,7 @@ class BtPlayerCoreModule : Module() {
         )
         return
       }
-      val translator = Translation.getClient(mlkitOptions(src, "en"))
+      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(src, "en"))
       translator.translate(original)
         .addOnSuccessListener { translated ->
           sendEvent(
@@ -395,7 +393,7 @@ class BtPlayerCoreModule : Module() {
         speechRecognizer?.destroy()
         if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
           sendEvent("onLiveCaption", mapOf("type" to "unavailable"))
-          return@runOnUiThread
+          return@post
         }
         liveTranslateActive = true
         val r = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
@@ -505,8 +503,7 @@ class BtPlayerCoreModule : Module() {
       hash += size
       if (size > 65536L) hash += sumRegion(ch, size - 65536L, 65536)
       val unsigned = if (hash < 0) {
-        java.math.BigInteger(java.math.BigInteger.ONE.shiftLeft(64))
-          .add(java.math.BigInteger.valueOf(hash))
+        java.math.BigInteger.ONE.shiftLeft(64).add(java.math.BigInteger.valueOf(hash))
       } else {
         java.math.BigInteger.valueOf(hash)
       }
@@ -665,7 +662,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 3: permanent offline lyrics cache (Android/media/<pkg>/Lyrics) ──
   AsyncFunction("saveAppFile") { fileName: String, text: String ->
     try {
-      val base = context.getExternalMediaDir(null) ?: context.filesDir
+      val base = context.getExternalMediaDir()?.firstOrNull() ?: context.filesDir
       val dir = java.io.File(base, "Lyrics")
       if (!dir.exists()) dir.mkdirs()
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -680,7 +677,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("readAppFile") { fileName: String ->
     try {
-      val base = context.getExternalMediaDir(null) ?: context.filesDir
+      val base = context.getExternalMediaDir()?.firstOrNull() ?: context.filesDir
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
       val f = java.io.File(base, "Lyrics", safe)
       if (f.exists()) f.readText(Charsets.UTF_8) else ""
@@ -703,7 +700,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 4: ML Kit on-device translation ──
   AsyncFunction("translatePrepare") { source: String, target: String ->
     try {
-      val translator = Translation.getClient(mlkitOptions(source, target))
+      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(source, target))
       try {
         val ok = com.google.android.gms.tasks.Tasks.await(
           translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
@@ -719,7 +716,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("translateText") { text: String, source: String, target: String ->
     try {
-      val translator = Translation.getClient(mlkitOptions(source, target))
+      val translator = com.google.mlkit.translate.Translation.getClient(mlkitOptions(source, target))
       try {
         com.google.android.gms.tasks.Tasks.await(translator.translate(text))
       } finally {
@@ -732,7 +729,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("translateDetect") { text: String ->
     try {
-      val id = LanguageIdentification.getClient()
+      val id = com.google.mlkit.languageid.LanguageIdentification.getClient()
       try {
         com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
       } finally {
