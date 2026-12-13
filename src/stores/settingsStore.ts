@@ -62,6 +62,7 @@ export type SettingsState = {
   auddToken: string; // ENGINE 5: AudD API key for 1-tap IDENTIFY (empty = anonymous)
   translateEnabled: boolean; // ENGINE 4: TRANSLATE → EN toggle on HUD / feed
   subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
+  opensubKey: string; // ENGINE 4: OpenSubtitles Api-Key for auto .srt fetch
   feedTopic: string;
   prebufferCount: number; // default 2
   // vault
@@ -147,6 +148,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       auddToken: '',
       translateEnabled: false,
       subtitleTargetLang: 'en',
+      opensubKey: '',
       feedTopic: 'For You',
       prebufferCount: 2,
 

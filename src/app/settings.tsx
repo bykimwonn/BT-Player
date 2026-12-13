@@ -222,6 +222,18 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
           />
+          <Row label="OpenSubtitles Api-Key" hint="Auto English .srt for movies >10 min">
+            <View />
+          </Row>
+          <TextInput
+            style={styles.input}
+            value={s.opensubKey}
+            onChangeText={(v) => s.set('opensubKey', v)}
+            placeholder="opensubtitles.com Api-Key"
+            placeholderTextColor={colors.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
           <Row label="Pre-buffer next videos" hint="Hidden native players prepare ahead">
             <Stepper value={s.prebufferCount} onChange={(v) => s.set('prebufferCount', v)} min={0} max={5} />
           </Row>

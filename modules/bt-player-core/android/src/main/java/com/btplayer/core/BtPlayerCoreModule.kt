@@ -296,7 +296,9 @@ class BtPlayerCoreModule : Module() {
         android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
         android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
       )
-      putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, liveSourceLang)
+      if (liveSourceLang.isNotBlank()) {
+        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, liveSourceLang)
+      }
       putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
       putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
     }
@@ -312,7 +314,26 @@ class BtPlayerCoreModule : Module() {
   private fun dispatchLive(original: String) {
     if (original.isBlank()) return
     try {
-      val translator = Translation.getClient(mlkitOptions(liveSourceLang, "en"))
+      val src = if (liveSourceLang.isNotBlank()) {
+        liveSourceLang
+      } else {
+        try {
+          val id = LanguageIdentification.getClient()
+          val lang = com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(original))
+          id.close()
+          if (lang == "und") "" else lang
+        } catch (t: Throwable) {
+          ""
+        }
+      }
+      if (src.isBlank()) {
+        sendEvent(
+          "onLiveCaption",
+          mapOf("type" to "caption", "original" to original, "translated" to "")
+        )
+        return
+      }
+      val translator = Translation.getClient(mlkitOptions(src, "en"))
       translator.translate(original)
         .addOnSuccessListener { translated ->
           sendEvent(

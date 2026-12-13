@@ -12,6 +12,8 @@ import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
+import { useLiveCaptions, prepareTranslation, type Caption } from '../services/translate';
+import { useIsFocused } from '@react-navigation/native';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -171,6 +173,15 @@ export function FeedScreen() {
     void btPlayer.poolOnFeedPage(pos).catch(() => {});
   };
   const identify = useIdentify();
+  const toggleTranslate = () => {
+    const next = !translateOn;
+    useSettings.getState().set('translateEnabled', next);
+    if (next) void prepareTranslation('en').catch(() => {});
+  };
+  // ENGINE 4 Mode B: live voice translate overlay on vertical reels.
+  const translateOn = useSettings((st) => st.translateEnabled);
+  const feedFocused = useIsFocused();
+  const liveCaption = useLiveCaptions(translateOn && feedFocused, '');
 
   const prebufferUris = useMemo(() => {
     if (source !== 'ONLINE' || !resolverOk) return [];
@@ -254,6 +265,9 @@ export function FeedScreen() {
                   onTogglePin={() => togglePin(item.id)}
                   offline
                   onNext={() => onPageSelected(Math.min(page + 1, shownItems.length - 1))}
+                  caption={liveCaption}
+                  translateOn={translateOn}
+                  onToggleTranslate={toggleTranslate}
                 />
               </View>
             ))}
@@ -473,6 +487,9 @@ export function FeedScreen() {
               onSave={() => saveNow(item)}
               offline={false}
               onNext={() => onPageSelected(Math.min(page + 1, shownItems.length - 1))}
+              caption={liveCaption}
+              translateOn={translateOn}
+              onToggleTranslate={toggleTranslate}
             />
           </View>
         ))}
@@ -610,6 +627,9 @@ function FeedPlayer({
   onSave,
   offline,
   onNext,
+  caption,
+  translateOn,
+  onToggleTranslate,
 }: {
   item: FeedItem;
   active: boolean;
@@ -620,6 +640,9 @@ function FeedPlayer({
   onSave?: () => void;
   offline: boolean;
   onNext?: () => void;
+  caption?: Caption | null;
+  translateOn?: boolean;
+  onToggleTranslate?: () => void;
 }) {
   const player = useVideoPlayer(active ? item.uri : null, (p) => {
     p.loop = true;
@@ -710,6 +733,17 @@ function FeedPlayer({
           surfaceType="textureView"
         />
       )}
+      {active && caption && (caption.original || caption.translated) ? (
+        <View style={styles.captionBox} pointerEvents="none">
+          {caption.translated ? (
+            <Text style={styles.captionMain}>{caption.translated}</Text>
+          ) : null}
+          {caption.translated && caption.original ? (
+            <Text style={styles.captionSub}>{caption.original}</Text>
+          ) : null}
+        </View>
+      ) : null}
+
       <View style={styles.overlayMeta} pointerEvents="none">
         <Text style={styles.creator}>{offline ? item.creator : `@${item.creator}`}</Text>
         <Text style={styles.itemTitle}>{item.title}</Text>
@@ -740,6 +774,16 @@ function FeedPlayer({
         <Pressable style={styles.floatBtn} onPress={() => void btPlayer.enterPip()}>
           <Ionicons name="pie-chart-outline" size={17} color={colors.accent} />
           <Text style={styles.floatText}>PiP</Text>
+        </Pressable>
+        <Pressable style={styles.floatBtn} onPress={onToggleTranslate}>
+          <Ionicons
+            name="language"
+            size={17}
+            color={translateOn ? colors.accent : colors.textDim}
+          />
+          <Text style={[styles.floatText, translateOn && { color: colors.accent }]}>
+            {translateOn ? 'TRANS ON' : 'TRANSLATE'}
+          </Text>
         </Pressable>
       </View>
     </Animated.View>
@@ -965,5 +1009,32 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: radius.pill,
     overflow: 'hidden',
+  },
+
+  captionBox: {
+    position: 'absolute',
+    left: 16,
+    right: 90,
+    bottom: 130,
+    alignItems: 'center',
+    gap: 3,
+  },
+  captionMain: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 16,
+    color: '#FF6B00',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textShadowRadius: 8,
+    textShadowOffset: { width: 0, height: 2 },
+  },
+  captionSub: {
+    fontFamily: fonts.body,
+    fontSize: 12,
+    color: 'rgba(255,255,255,0.85)',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.9)',
+    textShadowRadius: 8,
+    textShadowOffset: { width: 0, height: 2 },
   },
 });
