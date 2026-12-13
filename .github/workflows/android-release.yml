@@ -88,7 +88,7 @@ jobs:
               echo "$KEY=$VAL" >> gradle.properties
             fi
           }
-          set_prop org.gradle.jvmargs "-Xmx1536m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
+          set_prop org.gradle.jvmargs "-Xmx1280m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
           set_prop org.gradle.workers.max 1
           set_prop org.gradle.parallel false
           set_prop kotlin.compiler.execution.strategy in-process
@@ -133,6 +133,7 @@ jobs:
         timeout-minutes: 50
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "1"
+          NODE_OPTIONS: "--max-old-space-size=1536"
         run: |
           status=0
           (
@@ -146,11 +147,15 @@ jobs:
               git -C "$GITHUB_WORKSPACE" checkout -B ci-debug-log >/dev/null 2>&1 || true
               git -C "$GITHUB_WORKSPACE" add -f gradle-ci-failure.log >/dev/null 2>&1 || true
               git -C "$GITHUB_WORKSPACE" commit -m "gradle log snapshot $i" >/dev/null 2>&1 || true
-              git -C "$GITHUB_WORKSPACE" push origin ci-debug-log --force >/dev/null 2>&1 || true
+              git -C "$GITHUB_WORKSPACE" push origin ci-debug-log --force >/dev/null 2>&1 || P=$?
+              if [ "$i" -eq 1 ]; then
+                echo "::notice title=heartbeat cycle 1::push exit=${P:-ok}"
+              fi
             done
           ) &
           HEARTBEAT=$!
-          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
+          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
+            -Pkotlin.compiler.execution.strategy=in-process > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           kill "$HEARTBEAT" 2>/dev/null || true
           wait "$HEARTBEAT" 2>/dev/null || true
           echo "gradle exit: $status"
