@@ -89,7 +89,7 @@ class DspEngine private constructor(private val context: Context) {
       virtualizer = null
     }
     try {
-      loudness = LoudnessEnhancer(0, newSessionId)
+      loudness = LoudnessEnhancer(newSessionId)
     } catch (e: Exception) {
       Log.w(TAG, "LoudnessEnhancer unavailable on session $newSessionId", e)
       loudness = null
@@ -139,7 +139,7 @@ class DspEngine private constructor(private val context: Context) {
   fun setSubBass(percent: Float) {
     subBassPercent = percent.coerceIn(0f, 100f)
     bassBoost?.run {
-      setStrength((subBassPercent / 100f * 1000f).toInt())
+      setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
       setEnabled(subBassPercent > 0f)
     }
   }
@@ -148,7 +148,7 @@ class DspEngine private constructor(private val context: Context) {
   fun setWidener(percent: Float) {
     widenerPercent = percent.coerceIn(0f, 100f)
     virtualizer?.run {
-      setStrength((widenerPercent / 100f * 1000f).toInt())
+      setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
       setEnabled(widenerPercent > 0f)
     }
   }
@@ -172,7 +172,7 @@ class DspEngine private constructor(private val context: Context) {
     try {
       for (ch in 0 until dp.channelCount) {
         val mbc = dp.getMbcByChannelIndex(ch)
-        mbc.enabled = enabled
+        mbc.setEnabled(enabled)
         dp.setMbcByChannelIndex(ch, mbc)
       }
       applyEq()
@@ -223,7 +223,7 @@ class DspEngine private constructor(private val context: Context) {
           dp.setMbcBandByChannelIndex(ch, band, mbcBand)
         }
         val mbc = dp.getMbcByChannelIndex(ch)
-        mbc.enabled = nightCinemaEnabled
+        mbc.setEnabled(nightCinemaEnabled)
         dp.setMbcByChannelIndex(ch, mbc)
       }
       applyLimiter()
@@ -260,7 +260,7 @@ class DspEngine private constructor(private val context: Context) {
         limiter.ratio = 20f
         limiter.postGain = 0f
         limiter.linkGroup = 0
-        limiter.enabled = true
+        limiter.setEnabled(true)
         dp.setLimiterByChannelIndex(ch, limiter)
       }
     } catch (e: Exception) {
@@ -272,7 +272,7 @@ class DspEngine private constructor(private val context: Context) {
     val lx = loudness ?: return
     try {
       val targetMb = (preAmpPercent / 100f * 600f + volumeBoostMb).coerceIn(0f, 1000f)
-      lx.setTargetGain(targetMb)
+      lx.setTargetGain(targetMb.toInt())
       lx.setEnabled(targetMb > 0f)
     } catch (e: Exception) {
       Log.w(TAG, "applyLoudness failed", e)
@@ -281,11 +281,11 @@ class DspEngine private constructor(private val context: Context) {
 
   private fun applyAll() {
     bassBoost?.run {
-      setStrength((subBassPercent / 100f * 1000f).toInt())
+      setStrength((subBassPercent / 100f * 1000f).toInt().toShort())
       setEnabled(subBassPercent > 0f)
     }
     virtualizer?.run {
-      setStrength((widenerPercent / 100f * 1000f).toInt())
+      setStrength((widenerPercent / 100f * 1000f).toInt().toShort())
       setEnabled(widenerPercent > 0f)
     }
     applyLoudness()

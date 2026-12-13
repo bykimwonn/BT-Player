@@ -102,8 +102,8 @@ class VisualizerBridge private constructor(private val context: Context) {
     val raw = FloatArray(BIN_COUNT)
 
     for (bin in 0 until BIN_COUNT) {
-      val f0 = MIN_FREQ * Math.pow(MAX_FREQ / MIN_FREQ, bin.toDouble() / BIN_COUNT).toFloat()
-      val f1 = MIN_FREQ * Math.pow(MAX_FREQ / MIN_FREQ, (bin + 1).toDouble() / BIN_COUNT).toFloat()
+      val f0 = MIN_FREQ * Math.pow((MAX_FREQ / MIN_FREQ).toDouble(), bin.toDouble() / BIN_COUNT).toFloat()
+      val f1 = MIN_FREQ * Math.pow((MAX_FREQ / MIN_FREQ).toDouble(), (bin + 1).toDouble() / BIN_COUNT).toFloat()
       val idx0 = ((f0 / nyquist) * (usableBins - 1)).toInt().coerceIn(0, usableBins - 1)
       val idx1 = ((f1 / nyquist) * (usableBins - 1)).toInt().coerceIn(idx0, usableBins - 1)
 

@@ -433,8 +433,8 @@ class BTPlaybackService : MediaSessionService() {
     val p = session.player
     if (p.currentMediaItem == null) return null
 
-    val title = p.currentMediaMetadata.title?.toString() ?: "BT Player"
-    val artist = p.currentMediaMetadata.artist?.toString() ?: ""
+    val title = p.currentMediaItem?.mediaMetadata?.title?.toString() ?: "BT Player"
+    val artist = p.currentMediaItem?.mediaMetadata?.artist?.toString() ?: ""
 
     val contentIntent = packageManager.getLaunchIntentForPackage(packageName)?.let { intent ->
       intent.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP

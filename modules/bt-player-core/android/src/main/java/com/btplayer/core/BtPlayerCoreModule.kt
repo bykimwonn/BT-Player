@@ -179,7 +179,7 @@ class BtPlayerCoreModule : Module() {
 
     // region waveform
 
-    AsyncFunction<IntArray>("analyzeWaveform") { uri: String, bars: Int ->
+    AsyncFunction("analyzeWaveform") { uri: String, bars: Int ->
       WaveformDecoder.analyze(context, uri, bars)
     }.runOnQueue(Queues.DEFAULT)
 
