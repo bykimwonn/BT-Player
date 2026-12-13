@@ -59,6 +59,7 @@ export type SettingsState = {
   ghostRememberPosition: boolean;
   // feed
   streamResolverUrl: string;
+  auddToken: string; // ENGINE 5: AudD API key for 1-tap IDENTIFY (empty = anonymous)
   feedTopic: string;
   prebufferCount: number; // default 2
   // vault
@@ -141,6 +142,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       ghostRememberPosition: true,
 
       streamResolverUrl: '',
+      auddToken: '',
       feedTopic: 'For You',
       prebufferCount: 2,
 

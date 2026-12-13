@@ -23,6 +23,7 @@ import { fmt } from '../components/WaveformScrubber';
 import { useYtm, type YtmPlaylist } from '../stores/ytmStore';
 import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from '../services/ytm';
 import { PlaylistArranger } from '../components/PlaylistArranger';
+import { useIdentify, IdentifyRadar } from '../components/IdentifyFab';
 
 type Props = {
   onOpenStage: () => void;
@@ -49,6 +50,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   const queue = usePlayer((s) => s.queue);
 
   const [query, setQuery] = useState('');
+  const identify = useIdentify();
   const [mode, setMode] = useState<Mode>('ALL');
   const [folder, setFolder] = useState<string | null>(null);
   const [folderMap, setFolderMap] = useState<Record<string, string> | null>(null);
@@ -217,6 +219,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
             <Ionicons name="close-circle" size={16} color={colors.textDim} />
           </Pressable>
         ) : null}
+        <IdentifyRadar ctl={identify} />
       </View>
 
       {/* §3 filter chips */}

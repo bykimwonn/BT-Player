@@ -9,11 +9,13 @@ import { useSettings } from '../stores/settingsStore';
 import { enterGhostMode } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 import { fmt } from '../components/WaveformScrubber';
+import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 
 type LocalVideo = VideoItem;
 
 /** VIDEO workspace — local library + Ghost Mode entry + theater hand-off. */
 export function VideoScreen() {
+  const identify = useIdentify();
   const router = useRouter();
   const [videos, setVideos] = useState<LocalVideo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,6 +56,8 @@ export function VideoScreen() {
         </View>
         <Text style={styles.hint}>TAP → THEATER · LONG-PRESS → GHOST</Text>
       </View>
+
+      <IdentifyFab ctl={identify} bottom={24} />
 
       {loading ? (
         <View style={styles.center}>

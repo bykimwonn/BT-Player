@@ -210,6 +210,18 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
+          <Row label="AudD API token" hint="1-tap IDENTIFY SONG (empty = anonymous trial)">
+            <View />
+          </Row>
+          <TextInput
+            style={styles.input}
+            value={s.auddToken}
+            onChangeText={(v) => s.set('auddToken', v)}
+            placeholder="AudD api_token (optional)"
+            placeholderTextColor={colors.textFaint}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
           <Row label="Pre-buffer next videos" hint="Hidden native players prepare ahead">
             <Stepper value={s.prebufferCount} onChange={(v) => s.set('prebufferCount', v)} min={0} max={5} />
           </Row>

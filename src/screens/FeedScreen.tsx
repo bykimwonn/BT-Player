@@ -11,6 +11,7 @@ import { resolveFeed, fetchTopic } from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
+import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -169,6 +170,7 @@ export function FeedScreen() {
     setPage(pos);
     void btPlayer.poolOnFeedPage(pos).catch(() => {});
   };
+  const identify = useIdentify();
 
   const prebufferUris = useMemo(() => {
     if (source !== 'ONLINE' || !resolverOk) return [];
@@ -257,6 +259,8 @@ export function FeedScreen() {
             ))}
           </PagerView>
         )}
+        <IdentifyFab ctl={identify} bottom={24} />
+
         {toast ? (
           <View style={styles.toast}>
             <Text style={styles.toastText}>{toast}</Text>
