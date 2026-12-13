@@ -662,7 +662,7 @@ class BtPlayerCoreModule : Module() {
   // ── ENGINE 3: permanent offline lyrics cache (Android/media/<pkg>/Lyrics) ──
   AsyncFunction("saveAppFile") { fileName: String, text: String ->
     try {
-      val base = context.getExternalMediaDir()?.firstOrNull() ?: context.filesDir
+      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
       val dir = java.io.File(base, "Lyrics")
       if (!dir.exists()) dir.mkdirs()
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
@@ -677,7 +677,7 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("readAppFile") { fileName: String ->
     try {
-      val base = context.getExternalMediaDir()?.firstOrNull() ?: context.filesDir
+      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
       val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
       val f = java.io.File(base, "Lyrics", safe)
       if (f.exists()) f.readText(Charsets.UTF_8) else ""

@@ -212,6 +212,40 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
+          # Post-build ML Kit forensics: force artifact resolution NOW (build already
+          # attempted downloads) and list what actually landed in the cache.
+          {
+            echo "=== mlkit files in cache AFTER build ==="
+            find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -30
+            echo "=== resolved mlkit classpath files ==="
+            cat > /tmp/dumpcp.gradle <<'GRADLE'
+          allprojects { proj ->
+            proj.afterEvaluate {
+              if (proj.path == ":bt-player-core") {
+                proj.tasks.register("dumpMlkitCp") {
+                  doLast {
+                    def cfg = proj.configurations.findByName("releaseCompileClasspath")
+                    if (cfg != null) {
+                      try {
+                        cfg.resolve().each { f ->
+                          if (f.name.contains("mlkit")) logger.lifecycle("MLCPE: " + f.name)
+                        }
+                      } catch (Throwable t) {
+                        logger.lifecycle("MLCPE-ERR: " + t.message)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+            (cd "$GITHUB_WORKSPACE/android" && ./gradlew -I /tmp/dumpcp.gradle :bt-player-core:dumpMlkitCp 2>&1 | grep -E "^MLCPE" | head -20) || true
+            echo "=== dependencyInsight translate (post-build) ==="
+            ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit:translate --configuration releaseCompileClasspath 2>&1 | head -25
+          } > "$GITHUB_WORKSPACE/mlkit-forensics.txt" 2>&1 || true
+          tr '\n' '|' < "$GITHUB_WORKSPACE/mlkit-forensics.txt" | head -c 3000 > "$GITHUB_WORKSPACE/mlkit-forensics.oneline"
+          echo "::notice title=ML Kit post-build forensics::$(cat "$GITHUB_WORKSPACE/mlkit-forensics.oneline")"
           if [ -f "$LOG" ]; then
             ERRORS=$(
               {
