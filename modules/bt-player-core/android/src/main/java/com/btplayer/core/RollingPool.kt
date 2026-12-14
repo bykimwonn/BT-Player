@@ -99,7 +99,7 @@ object RollingPool {
         .setConstraints(constraints)
         .build()
       WorkManager.getInstance(appContext)
-        .enqueueUniqueWork("pool_periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
+        .enqueueUniquePeriodicWork("pool_periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
     } catch (t: Throwable) {
       Log.w(TAG, "scheduleBackground failed", t)
     }
