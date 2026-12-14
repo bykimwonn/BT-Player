@@ -124,8 +124,18 @@ jobs:
           NODE_OPTIONS: '--max-old-space-size=1536'
         run: |
           set -o pipefail
-          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
-            -Pkotlin.compiler.execution.strategy=in-process 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          if nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+            echo "assembleRelease succeeded"
+          else
+            STATUS=$?
+            echo "### Gradle failure (last 120 lines)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```text' >> "$GITHUB_STEP_SUMMARY"
+            tail -120 "$RUNNER_TEMP/gradle.log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            ERROR=$(tail -80 "$RUNNER_TEMP/gradle.log" | tr '\r\n' '  ' | sed 's/%/%25/g' | cut -c1-5000)
+            echo "::error title=Gradle build diagnostics::$ERROR"
+            exit "$STATUS"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
