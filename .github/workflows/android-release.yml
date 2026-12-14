@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-release-${{ github.ref }}
@@ -144,6 +144,19 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish direct APK download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          TAG="bt-player-apk-${GITHUB_SHA::7}"
+          cp "$APK" BT-Player.apk
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" BT-Player.apk --clobber
+          else
+            gh release create "$TAG" BT-Player.apk --target "$GITHUB_SHA" --title "BT Player APK (${GITHUB_SHA::7})" --notes "Installable debug-signed Android APK built from ${GITHUB_SHA}. This is a sideload build, not a Play Store release." --prerelease
+          fi
 
       - name: Upload Gradle log on failure
         if: failure()
