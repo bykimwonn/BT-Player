@@ -92,4 +92,21 @@ class TelemetryStore(context: Context) : SQLiteOpenHelper(
     for (i in 0 until ranked.size.coerceAtMost(limit)) top.put(ranked[i])
     return top.toString()
   }
+
+  /** Flat map for JS list sorting: { "<trackId>": { "plays": n, "last": ts } }. */
+  fun allStatsJson(): String {
+    val out = JSONObject()
+    readableDatabase.rawQuery(
+      "SELECT track_id, play_count, last_played FROM telemetry WHERE play_count > 0",
+      null
+    ).use { c ->
+      while (c.moveToNext()) {
+        out.put(
+          c.getString(0),
+          JSONObject().put("plays", c.getInt(1)).put("last", c.getLong(2))
+        )
+      }
+    }
+    return out.toString()
+  }
 }

@@ -69,10 +69,11 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
     try {
       playerView.rotation = rotationDeg.toFloat()
       if (rotationDeg == 90 || rotationDeg == 270) {
-        // Rotated bounding box has swapped dims — shrink so it fits the host.
+        // Rotated content must COVER the host (scale up, never shrink) so
+        // FILL truly fills the screen instead of letterboxing a small band.
         val w = width.toFloat()
         val h = height.toFloat()
-        val scale = if (w > 0f && h > 0f) minOf(w / h, h / w) else 1f
+        val scale = if (w > 0f && h > 0f) maxOf(w / h, h / w) else 1f
         playerView.scaleX = scale
         playerView.scaleY = scale
       } else {

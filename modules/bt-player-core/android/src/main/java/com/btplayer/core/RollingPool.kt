@@ -13,9 +13,11 @@ import android.os.StatFs
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.CoroutineWorker
@@ -75,6 +77,32 @@ object RollingPool {
     db = PoolDb(appContext)
     registerNetworkCallback()
     scheduleRefill()
+    scheduleBackground()
+  }
+
+  /**
+   * Periodic background refill (every 6h) — WorkManager persists this across
+   * process death and reboots, so queued downloads keep flowing even when the
+   * app is never opened. Constraints follow the data mode (WI-FI ONLY ⇒
+   * UNMETERED). Re-enqueued with UPDATE on every configure() so mode changes
+   * take effect immediately.
+   */
+  private fun scheduleBackground() {
+    try {
+      val mode = dataMode()
+      if (mode == "WIFI_ONLY_OFFLINE_ONLY") return
+      val networkType = if (mode == "WIFI_ONLY") NetworkType.UNMETERED else NetworkType.CONNECTED
+      val constraints = Constraints.Builder()
+        .setRequiredNetworkType(networkType)
+        .build()
+      val request = PeriodicWorkRequestBuilder<PoolRefillWorker>(6, TimeUnit.HOURS)
+        .setConstraints(constraints)
+        .build()
+      WorkManager.getInstance(appContext)
+        .enqueueUniqueWork("pool_periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
+    } catch (t: Throwable) {
+      Log.w(TAG, "scheduleBackground failed", t)
+    }
   }
 
   fun stop() {
@@ -109,6 +137,7 @@ object RollingPool {
       .putInt("targetSize", targetSize.coerceIn(500, 3000))
       .apply()
     scheduleRefill()
+    scheduleBackground()
   }
 
   fun dataMode(): String = prefs.getString("dataMode", "WIFI_AGGRESSIVE") ?: "WIFI_AGGRESSIVE"

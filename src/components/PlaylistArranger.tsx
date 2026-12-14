@@ -55,6 +55,7 @@ export function PlaylistArranger() {
   const [autoStamp, setAutoStamp] = useState<number>(() => getLastAutoGen());
   const [newName, setNewName] = useState('');
   const [editing, setEditing] = useState<Playlist | null>(null);
+  const [arranging, setArranging] = useState<Playlist | null>(null);
 
   const libraryById = useMemo(() => {
     const map = new Map<string, LibraryTrack>();
@@ -231,6 +232,13 @@ export function PlaylistArranger() {
                 <Pressable
                   style={styles.actBtn}
                   hitSlop={4}
+                  onPress={() => setArranging(playlists.find((p) => p.id === item.id) ?? item)}
+                >
+                  <Ionicons name="reorder-two-outline" size={16} color={colors.cyan} />
+                </Pressable>
+                <Pressable
+                  style={styles.actBtn}
+                  hitSlop={4}
                   onPress={() => {
                     movePlaylistToTop(item.id);
                     setPlaylists(getPlaylists());
@@ -276,7 +284,105 @@ export function PlaylistArranger() {
           onClose={() => setEditing(null)}
         />
       ) : null}
+
+      {arranging ? (
+        <SongsArranger
+          playlist={arranging}
+          libraryById={libraryById}
+          onSave={(ids) => {
+            saveTracks(arranging, ids);
+            setArranging(null);
+          }}
+          onClose={() => setArranging(null)}
+        />
+      ) : null}
     </View>
+  );
+}
+
+/**
+ * Arrange the songs INSIDE a playlist: drag to reorder, ✕ to remove,
+ * save writes the exact order back to the store.
+ */
+function SongsArranger({
+  playlist,
+  libraryById,
+  onSave,
+  onClose,
+}: {
+  playlist: Playlist;
+  libraryById: Map<string, LibraryTrack>;
+  onSave: (ids: string[]) => void;
+  onClose: () => void;
+}) {
+  const [ids, setIds] = useState<string[]>(playlist.trackIds);
+  const rows = useMemo(
+    () =>
+      ids.map((id) => {
+        const t = libraryById.get(id);
+        return {
+          id,
+          title: t?.title ?? 'MISSING TRACK',
+          sub: t ? `${t.artist} · ${fmt(t.durationMs)}` : id,
+        };
+      }),
+    [ids, libraryById]
+  );
+
+  return (
+    <Modal visible animationType="slide" transparent onRequestClose={onClose}>
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <View style={styles.modalHead}>
+            <Text style={styles.modalTitle} numberOfLines={1}>
+              ARRANGE · {playlist.name}
+            </Text>
+            <Pressable hitSlop={8} onPress={onClose}>
+              <Ionicons name="close" size={22} color={colors.textDim} />
+            </Pressable>
+          </View>
+          <Text style={styles.modalHint}>HOLD ≡ AND DRAG · TAP ✕ TO REMOVE</Text>
+          <DraggableFlatList
+            data={rows}
+            keyExtractor={(r) => r.id}
+            onDragEnd={({ data }) => setIds(data.map((d) => d.id))}
+            style={{ maxHeight: 420 }}
+            renderItem={({ item, drag, isActive }) => (
+              <ScaleDecorator>
+                <View style={[styles.pickRow, isActive && styles.pickRowActive]}>
+                  <Pressable
+                    onLongPress={drag}
+                    delayLongPress={120}
+                    disabled={isActive}
+                    hitSlop={6}
+                    style={{ paddingHorizontal: 4 }}
+                  >
+                    <Ionicons name="reorder-three" size={22} color={colors.textDim} />
+                  </Pressable>
+                  <View style={styles.pickMeta}>
+                    <Text style={styles.pickTitle} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    <Text style={styles.pickSub} numberOfLines={1}>
+                      {item.sub}
+                    </Text>
+                  </View>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() => setIds((prev) => prev.filter((x) => x !== item.id))}
+                  >
+                    <Ionicons name="remove-circle-outline" size={20} color={colors.danger} />
+                  </Pressable>
+                </View>
+              </ScaleDecorator>
+            )}
+          />
+          <Pressable style={styles.saveBtn} onPress={() => onSave(ids)}>
+            <Text style={styles.saveBtnText}>SAVE ORDER ({ids.length} TRACKS)</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -532,6 +638,17 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: 'rgba(255,255,255,0.06)',
+  },
+  pickRowActive: {
+    backgroundColor: 'rgba(255,107,0,0.10)',
+    borderRadius: 8,
+  },
+  modalHint: {
+    fontFamily: fonts.monoRegular,
+    fontSize: 9,
+    letterSpacing: 1,
+    color: colors.textFaint,
+    marginBottom: 8,
   },
   pickMeta: { flex: 1 },
   pickTitle: { color: colors.text, fontFamily: fonts.bodyMedium, fontSize: 13 },

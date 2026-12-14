@@ -40,21 +40,24 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
-      {/* Wordmark header — BT PLAYER + accent rule, utilities right. */}
-      <View style={styles.header}>
-        <View style={styles.wordmarkBlock}>
-          <Text style={styles.wordmark}>BT PLAYER</Text>
-          <View style={styles.wordmarkRule} />
+      {/* Wordmark header — hidden on FEED so the feed runs full screen
+          (its own ⋮ menu holds source/pool/sign-in/topic options). */}
+      {workspace !== 'FEED' ? (
+        <View style={styles.header}>
+          <View style={styles.wordmarkBlock}>
+            <Text style={styles.wordmark}>BT PLAYER</Text>
+            <View style={styles.wordmarkRule} />
+          </View>
+          <View style={styles.headerIcons}>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
+              <Ionicons name="lock-closed-outline" size={18} color={colors.cyan} />
+            </Pressable>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
+              <Ionicons name="settings-outline" size={18} color={colors.text} />
+            </Pressable>
+          </View>
         </View>
-        <View style={styles.headerIcons}>
-          <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
-            <Ionicons name="lock-closed-outline" size={18} color={colors.cyan} />
-          </Pressable>
-          <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
-            <Ionicons name="settings-outline" size={18} color={colors.text} />
-          </Pressable>
-        </View>
-      </View>
+      ) : null}
 
       <View style={styles.tabsRow}>
         <SegmentedSwitcher value={workspace} onChange={setWorkspace} />

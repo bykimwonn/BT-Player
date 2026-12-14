@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import PagerView from 'react-native-pager-view';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
@@ -51,7 +51,8 @@ export function FeedScreen() {
   const ytConnected = useSettings((s) => s.youtubeConnected);
   const { height } = useWindowDimensions();
   const [page, setPage] = useState(0);
-  const [topH, setTopH] = useState(150);
+  const [topH, setTopH] = useState(64);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   // — rolling pool state —
   const [source, setSource] = useState<'ONLINE' | 'OFFLINE'>('ONLINE');
@@ -198,15 +199,67 @@ export function FeedScreen() {
   // — signed-in YouTube Shorts (the only web source; TikTok removed) —
   const webSourceUrl = ytConnected ? 'https://www.youtube.com/shorts' : null;
 
+  // ── compact feed chrome: one bar + a ⋮ menu that holds every option so the
+  // feed itself gets the full screen height ──
+  const menuBar = (
+    <View style={styles.menuBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
+      <View style={[styles.menuDot, { backgroundColor: source === 'ONLINE' ? colors.accent : colors.cyan }]} />
+      <Text style={styles.menuSource} numberOfLines={1}>
+        {source === 'ONLINE' ? 'ONLINE FEED' : `OFFLINE VAULT (${pool?.ready ?? 0})`}
+      </Text>
+      <Text style={styles.menuTopic} numberOfLines={1}>
+        {topic.toUpperCase()}
+      </Text>
+      <Pressable style={styles.menuBtn} onPress={() => setMenuOpen(true)} hitSlop={10}>
+        <Ionicons name="ellipsis-vertical" size={18} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+
+  const feedMenu = menuOpen ? (
+    <Modal visible animationType="fade" transparent onRequestClose={() => setMenuOpen(false)}>
+      <Pressable style={styles.menuBackdrop} onPress={() => setMenuOpen(false)}>
+        <Pressable style={styles.menuCard} onPress={() => {}}>
+          <Text style={styles.menuTitle}>FEED MENU</Text>
+          <SourceToggle
+            source={source}
+            onSwitch={(s) => {
+              switchSource(s);
+              setMenuOpen(false);
+            }}
+            ready={pool?.ready ?? 0}
+          />
+          <View style={styles.menuGap} />
+          <PoolPill pool={pool} />
+          <View style={styles.menuGap} />
+          <ConnectionBadge
+            connected={ytConnected}
+            active={ytConnected}
+            onPress={() => {
+              if (!ytConnected) {
+                setMenuOpen(false);
+                setAuthService('youtube');
+              }
+            }}
+          />
+          <Text style={styles.menuSection}>TOPIC</Text>
+          <TopicChips
+            topic={topic}
+            onSelect={(t) => {
+              setTopic(t);
+              setMenuOpen(false);
+            }}
+          />
+        </Pressable>
+      </Pressable>
+    </Modal>
+  ) : null;
+
   // ===== offline vault =====
   if (source === 'OFFLINE') {
     return (
       <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <TopicChips topic={topic} onSelect={setTopic} />
-        </View>
+        {menuBar}
         {loadingOffline ? (
           <View style={styles.center}>
             <ActivityIndicator color={colors.cyan} />
@@ -245,6 +298,7 @@ export function FeedScreen() {
           </PagerView>
         )}
         <IdentifyFab ctl={identify} bottom={24} />
+        {feedMenu}
 
         {toast ? (
           <View style={styles.toast}>
@@ -261,20 +315,7 @@ export function FeedScreen() {
   // session exists. Resolver pagers were removed: this view is the feed. =====
   return (
     <View style={styles.wrap}>
-      <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-        <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-        <PoolPill pool={pool} />
-        <View style={styles.badgeRow}>
-          <ConnectionBadge
-            connected={ytConnected}
-            active={ytConnected}
-            onPress={() => {
-              if (!ytConnected) setAuthService('youtube');
-            }}
-          />
-        </View>
-        <TopicChips topic={topic} onSelect={setTopic} />
-      </View>
+      {menuBar}
       <View style={styles.fallback}>
         {!webSourceUrl ? (
           <View style={styles.fallbackBanner}>
@@ -306,6 +347,7 @@ export function FeedScreen() {
           </View>
         ) : null}
       </View>
+      {feedMenu}
       {toast ? (
         <View style={styles.toast}>
           <Text style={styles.toastText}>{toast}</Text>
@@ -658,6 +700,58 @@ const YT_CHROME_CSS = `
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
   topBar: { gap: 6, paddingBottom: 6 },
+
+  menuBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  menuDot: { width: 7, height: 7, borderRadius: 4 },
+  menuSource: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.2, color: colors.textDim },
+  menuTopic: {
+    flex: 1,
+    fontFamily: fonts.mono,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    color: colors.accent,
+    textAlign: 'right',
+  },
+  menuBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+  },
+  menuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 7, 9, 0.86)',
+    justifyContent: 'flex-start',
+    paddingTop: 70,
+    paddingHorizontal: 16,
+  },
+  menuCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    padding: 14,
+    gap: 8,
+  },
+  menuTitle: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.6, color: colors.text },
+  menuSection: {
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 1.4,
+    color: colors.textFaint,
+    marginTop: 6,
+  },
+  menuGap: { height: 2 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 80, paddingHorizontal: 24 },
   centerText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.4, color: colors.textFaint, textAlign: 'center' },
   centerHint: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 1, color: colors.textFaint, textAlign: 'center' },

@@ -123,6 +123,8 @@ export const btPlayer = {
   poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
   poolStatus: (): Promise<string> => BtPlayerCore.poolStatus(),
   videoThumb: (uri: string): Promise<string> => BtPlayerCore.videoThumb(uri),
+  telemetryJson: (): Promise<string> => BtPlayerCore.telemetryJson(),
+  deleteMedia: (uri: string): Promise<boolean> => BtPlayerCore.deleteMedia(uri),
   poolList: (offset: number, limit: number): Promise<string> => BtPlayerCore.poolList(offset, limit),
   poolMarkWatched: (videoId: string, currentIndex: number): Promise<void> =>
     BtPlayerCore.poolMarkWatched(videoId, currentIndex),

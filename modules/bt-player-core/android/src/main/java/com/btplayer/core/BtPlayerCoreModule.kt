@@ -668,6 +668,19 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("dailyFavorites") { limit: Double -> telemetryStore.favorites(limit.toInt()) }
 
+  /** Play-count map for the MOST PLAYED sort: { "<id>": { plays, last } }. */
+  AsyncFunction("telemetryJson") { telemetryStore.allStatsJson() }
+
+  /** Delete a MediaStore audio/video row by content URI (library delete). */
+  AsyncFunction("deleteMedia") { uriStr: String ->
+    try {
+      context.contentResolver.delete(android.net.Uri.parse(uriStr), null, null) > 0
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "deleteMedia failed: $uriStr", t)
+      false
+    }
+  }
+
   // ── ENGINE 3/4: .lrc / .srt sidecar writes beside the original file ──
   AsyncFunction("saveSidecarFile") { parentUri: String, fileName: String, text: String ->
     writeSidecar(parentUri, fileName, text)

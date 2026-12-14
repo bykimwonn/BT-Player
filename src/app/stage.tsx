@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PanResponder, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,7 +22,61 @@ import { colors, fonts, radius } from '../theme';
  */
 export default function StageScreen() {
   const router = useRouter();
-  const { current, playing, positionMs, durationMs } = usePlayer();
+  const { current, playing, positionMs, durationMs, shuffle, repeatMode, sleepRemainingMs } = usePlayer();
+  const favorites = useSettings((s) => s.favorites);
+  const toggleFavorite = useSettings((s) => s.toggleFavorite);
+
+  // ── timeline: drag to seek (PanResponder — no extra deps) ──
+  const posRef = useRef(0);
+  const durRef = useRef(0);
+  const barWRef = useRef(1);
+  const startFxRef = useRef(0);
+  const [scrubPct, setScrubPct] = useState<number | null>(null);
+  useEffect(() => {
+    posRef.current = positionMs;
+  }, [positionMs]);
+  useEffect(() => {
+    durRef.current = durationMs;
+  }, [durationMs]);
+  const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  // live scrub value for the release handler without recreating the responder
+  const scrubPctRef = useRef<number | null>(null);
+  useEffect(() => {
+    scrubPctRef.current = scrubPct;
+  }, [scrubPct]);
+  const panResponder = useMemo(
+    () =>
+      // Refs are read only inside gesture callbacks (never during render) —
+      // the compiler can't see that through PanResponder.create.
+      // eslint-disable-next-line react-hooks/refs
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: (e) => {
+          startFxRef.current = clamp01(e.nativeEvent.locationX / Math.max(1, barWRef.current));
+          setScrubPct(startFxRef.current);
+        },
+        onPanResponderMove: (_, gs) => {
+          setScrubPct(clamp01(startFxRef.current + gs.dx / Math.max(1, barWRef.current)));
+        },
+        onPanResponderRelease: () => {
+          const fx = scrubPctRef.current;
+          setScrubPct(null);
+          const dur = durRef.current;
+          if (dur > 0 && fx != null) void btPlayer.seekTo(Math.max(0, Math.min(dur, fx * dur)));
+        },
+        onPanResponderTerminate: () => setScrubPct(null),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const fmtT = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const shownPct = scrubPct ?? (durationMs > 0 ? Math.min(1, positionMs / durationMs) : 0);
+  const currentId = current?.id ?? '';
   // ENGINE 3: LYRICS karaoke panel (LRCLIB / sibling .lrc / offline cache)
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -161,6 +215,24 @@ export default function StageScreen() {
           <View style={styles.spacer} />
         )}
 
+        {/* timeline — drag to seek */}
+        <Animated.View entering={FadeIn.duration(340)} style={styles.timelineWrap}>
+          <Text style={styles.timeText}>{fmtT(scrubPct != null ? shownPct * durationMs : positionMs)}</Text>
+          <View
+            style={styles.timelineHit}
+            onLayout={(e) => {
+              barWRef.current = e.nativeEvent.layout.width;
+            }}
+            {...panResponder.panHandlers}
+          >
+            <View style={styles.timelineTrack}>
+              <View style={[styles.timelineFill, { width: `${shownPct * 100}%` }]} />
+              <View style={[styles.timelineThumb, { left: `${shownPct * 100}%` }]} />
+            </View>
+          </View>
+          <Text style={styles.timeText}>{fmtT(durationMs)}</Text>
+        </Animated.View>
+
         {/* circular transport — prev · big play · next */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
           <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.sideBtn}>
@@ -183,6 +255,59 @@ export default function StageScreen() {
           <Pressable style={styles.pill} onPress={shareTrack}>
             <Ionicons name="share-outline" size={15} color={colors.text} />
             <Text style={styles.pillText}>SHARE</Text>
+          </Pressable>
+        </Animated.View>
+
+        {/* options row — shuffle · repeat · favorite · sleep */}
+        <Animated.View entering={FadeIn.duration(340)} style={[styles.pillsRow, { paddingBottom: 14 }]}>
+          <Pressable
+            style={[styles.pill, shuffle && styles.pillOn]}
+            onPress={() => void btPlayer.setShuffle(!shuffle)}
+          >
+            <Ionicons name="shuffle" size={15} color={shuffle ? colors.accent : colors.text} />
+            <Text style={[styles.pillText, shuffle && { color: colors.accent }]}>SHUFFLE</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, repeatMode > 0 && styles.pillOn]}
+            onPress={() => void btPlayer.setRepeatMode((repeatMode + 1) % 3)}
+          >
+            <Ionicons
+              name={repeatMode === 2 ? 'repeat' : 'repeat-outline'}
+              size={15}
+              color={repeatMode > 0 ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, repeatMode > 0 && { color: colors.accent }]}>
+              {repeatMode === 0 ? 'REPEAT' : repeatMode === 1 ? 'ALL' : 'ONE'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, !!favorites[currentId] && styles.pillOn]}
+            onPress={() => currentId && toggleFavorite(currentId)}
+          >
+            <Ionicons
+              name={favorites[currentId] ? 'heart' : 'heart-outline'}
+              size={15}
+              color={favorites[currentId] ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, favorites[currentId] && { color: colors.accent }]}>
+              HEART
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, sleepRemainingMs > 0 && styles.pillOn]}
+            onPress={() => {
+              if (sleepRemainingMs > 0) void btPlayer.clearSleepTimer();
+              else void btPlayer.setSleepTimer(1800);
+            }}
+          >
+            <Ionicons
+              name="timer-outline"
+              size={15}
+              color={sleepRemainingMs > 0 ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, sleepRemainingMs > 0 && { color: colors.accent }]}>
+              {sleepRemainingMs > 0 ? '30M' : 'SLEEP'}
+            </Text>
           </Pressable>
         </Animated.View>
       </SafeAreaView>
@@ -274,6 +399,36 @@ const styles = StyleSheet.create({
   },
 
   /* ── pills ── */
+  timelineWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 22,
+    paddingBottom: 14,
+  },
+  timelineHit: { flex: 1, paddingVertical: 10, justifyContent: 'center' },
+  timelineTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    justifyContent: 'center',
+  },
+  timelineFill: {
+    position: 'absolute',
+    left: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  timelineThumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.accent,
+    marginLeft: -6,
+  },
+  timeText: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.textDim, minWidth: 34, textAlign: 'center' },
   pillsRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -282,6 +437,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingBottom: 6,
   },
+  pillOn: { borderColor: colors.accent, backgroundColor: 'rgba(255,107,0,0.12)' },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',

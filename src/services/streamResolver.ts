@@ -98,6 +98,22 @@ export async function fetchSearchFeed(topic: string): Promise<FeedItem[]> {
         push(id, title, creator, len);
       }
     }
+
+    // Markup-agnostic last resort: any videoId in the page (YouTube reshuffles
+    // renderer names constantly — this keeps the pool fed regardless).
+    if (out.length === 0) {
+      const re = /"videoId":"([\w-]{11})"/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(html)) !== null && out.length < 30) {
+        const id = m[1];
+        const tail = html.slice(m.index, m.index + 2500);
+        const title =
+          tail.match(/"title":\{[^}]*?"text":"((?:[^"\\]|\\.)*)"/)?.[1] ??
+          tail.match(/"title":"((?:[^"\\]|\\.)*)"/)?.[1] ??
+          id;
+        push(id, title, 'Unknown');
+      }
+    }
   }
 
   if (out.length > 0) searchCache.set(q, { at: Date.now(), items: out });
