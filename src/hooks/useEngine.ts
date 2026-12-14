@@ -5,6 +5,7 @@ import { pushFft, updateKickAverage, getFft } from '../stores/fftStore';
 import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
 import { useVideo } from '../stores/videoStore';
 import { pushHistory, regenerateAutoFavorites } from '../stores/playlistStore';
+import { applyOutputProfile, getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
 
 let engineStarted = false;
 
@@ -141,6 +142,8 @@ function subscribeAll(): () => void {
   unsubs.push(
     btPlayer.onOutputDeviceChanged((e) => {
       btPlayer.dspSetSpeakerSafe(e.isBuiltinSpeaker);
+      // Adaptive Output engine: re-tune knobs for the connected device.
+      applyOutputProfile(kindFromEvent(e));
     })
   );
 
@@ -163,6 +166,9 @@ export function pushDspSettings(): void {
   btPlayer.dspSetKnob('widener', s.widener);
   btPlayer.dspSetKnob('preAmp', s.preAmp);
   btPlayer.dspSetNightCinema(s.nightCinema);
+  // Re-derive device profile knobs on top of the user base (no-op when the
+  // current output is wired or adaptive sound is off).
+  applyOutputProfile(getCurrentOutputKind());
 }
 
 function presetGains(preset: string): number[] {

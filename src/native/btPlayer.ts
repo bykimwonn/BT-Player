@@ -49,19 +49,19 @@ export const btPlayer = {
   play: () => BtPlayerCore.play(),
   pause: () => BtPlayerCore.pause(),
   togglePlay: () => BtPlayerCore.togglePlay(),
-  seekTo: (positionMs: number) => BtPlayerCore.seekTo(positionMs),
+  seekTo: (positionMs: number) => BtPlayerCore.seekTo(Number(positionMs) || 0),
   next: () => BtPlayerCore.next(),
   previous: () => BtPlayerCore.previous(),
   setQueue: (items: { id: string; uri: string; title: string; artist: string; durationMs: number }[], startIndex: number, startPositionMs: number) =>
-    BtPlayerCore.setQueue(JSON.stringify(items), startIndex, startPositionMs),
+    BtPlayerCore.setQueue(JSON.stringify(items), Number(startIndex) || 0, Number(startPositionMs) || 0),
   setShuffle: (enabled: boolean) => BtPlayerCore.setShuffle(enabled),
   setRepeatMode: (mode: number) => BtPlayerCore.setRepeatMode(mode),
-  setCrossfadeSeconds: (seconds: number) => BtPlayerCore.setCrossfadeSeconds(seconds),
-  setSleepTimer: (seconds: number) => BtPlayerCore.setSleepTimer(seconds),
+  setCrossfadeSeconds: (seconds: number) => BtPlayerCore.setCrossfadeSeconds(Number(seconds) || 0),
+  setSleepTimer: (seconds: number) => BtPlayerCore.setSleepTimer(Number(seconds) || 0),
   clearSleepTimer: () => BtPlayerCore.clearSleepTimer(),
-  setABLoop: (aMs: number, bMs: number) => BtPlayerCore.setABLoop(aMs, bMs),
+  setABLoop: (aMs: number, bMs: number) => BtPlayerCore.setABLoop(Number(aMs) || 0, Number(bMs) || 0),
   clearABLoop: () => BtPlayerCore.clearABLoop(),
-  setVolume: (percent: number) => BtPlayerCore.setVolume(percent),
+  setVolume: (percent: number) => BtPlayerCore.setVolume(Number(percent) || 0),
   getState: (): Promise<PlaybackState | Record<string, never>> => BtPlayerCore.getState(),
   getVolume: (): Promise<number> => BtPlayerCore.getVolume(),
   getAudioSessionId: (): Promise<number> => BtPlayerCore.getAudioSessionId(),
@@ -70,9 +70,15 @@ export const btPlayer = {
   // — dsp —
   dspAttach: (sessionId: number) => BtPlayerCore.dspAttach(sessionId),
   dspDetach: () => BtPlayerCore.dspDetach(),
-  dspSetEq: (gains: number[]) => BtPlayerCore.dspSetEq(gains),
-  dspSetKnob: (name: 'subBass' | 'widener' | 'preAmp', value: number) =>
-    BtPlayerCore.dspSetKnob(name, value),
+  dspSetEq: (gains: number[]) =>
+    BtPlayerCore.dspSetEq(gains.map((g) => {
+      const v = Number(g);
+      return Number.isFinite(v) ? v : 0;
+    })),
+  dspSetKnob: (name: 'subBass' | 'widener' | 'preAmp', raw: number): void => {
+    const value = Number(raw);
+    BtPlayerCore.dspSetKnob(name, Number.isFinite(value) ? value : 0);
+  },
   dspSetNightCinema: (enabled: boolean) => BtPlayerCore.dspSetNightCinema(enabled),
   dspSetSpeakerSafe: (active: boolean) => BtPlayerCore.dspSetSpeakerSafe(active),
   dspSetLimiter: (thresholdDb: number, attackMs: number, releaseMs: number) =>
@@ -128,7 +134,7 @@ export const btPlayer = {
   videoOpen: (uri: string, autoplay: boolean): Promise<void> => BtPlayerCore.videoOpen(uri, autoplay),
   videoPlay: (): Promise<void> => BtPlayerCore.videoPlay(),
   videoPause: (): Promise<void> => BtPlayerCore.videoPause(),
-  videoSeek: (ms: number): Promise<void> => BtPlayerCore.videoSeek(ms),
+  videoSeek: (ms: number): Promise<void> => BtPlayerCore.videoSeek(Number(ms) || 0),
   videoStop: (): Promise<void> => BtPlayerCore.videoStop(),
   videoRelease: (): Promise<void> => BtPlayerCore.videoRelease(),
   videoState: async (): Promise<{ positionMs: number; durationMs: number; isPlaying: boolean; ended: boolean }> =>
@@ -150,7 +156,7 @@ export const btPlayer = {
   videoSelectAudio: (groupIndex: number, trackIndex: number): Promise<void> =>
     BtPlayerCore.videoSelectAudio(groupIndex, trackIndex),
 
-  videoSetRate: (rate: number): Promise<void> => BtPlayerCore.videoSetRate(rate),
+  videoSetRate: (rate: number): Promise<void> => BtPlayerCore.videoSetRate(Number(rate) || 1),
 
   // — Engine 1: telemetry + daily auto-favorites —
   trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>

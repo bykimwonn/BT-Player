@@ -21,10 +21,15 @@ const BAND_W = 30; // must match styles.band width
 function buildSpline(gains: number[], rackWidth: number): SkPath | null {
   if (rackWidth <= PAD_X * 2 + BAND_W * 10) return null;
   const gap = (rackWidth - PAD_X * 2 - BAND_W * 10) / 9;
-  const pts = gains.map((g, i) => ({
-    x: PAD_X + i * (BAND_W + gap) + BAND_W / 2,
-    y: PAD_Y + ((12 - Math.max(-12, Math.min(12, g))) / 24) * TRACK_H,
-  }));
+  const pts = gains.map((g, i) => {
+    // Persisted presets can hold strings — coerce or Skia gets NaN/strings.
+    const raw = Number(g);
+    const gv = Number.isFinite(raw) ? raw : 0;
+    return {
+      x: PAD_X + i * (BAND_W + gap) + BAND_W / 2,
+      y: PAD_Y + ((12 - Math.max(-12, Math.min(12, gv))) / 24) * TRACK_H,
+    };
+  });
   const path = Skia.PathBuilder.Make();
   path.moveTo(pts[0].x, pts[0].y);
   for (let i = 0; i < pts.length - 1; i++) {

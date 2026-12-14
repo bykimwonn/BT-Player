@@ -350,6 +350,15 @@ export default function TheaterScreen() {
   const showScrub = (v: number | null) => setScrubShown(v);
   const setHudJs = (v: boolean) => setHud(v);
 
+  // NOTE: shared values captured by edgePan worklets MUST be declared before
+  // the gesture — reanimated snapshots the closure at creation time, and a
+  // later `const` would be undefined inside the worklet (crash: "Cannot set
+  // property 'value' of undefined").
+  const mode = useSharedValue<'idle' | 'brightness' | 'volume' | 'scrub'>('idle');
+  const startY = useSharedValue(0);
+  const startX = useSharedValue(0);
+  const base = useSharedValue(0);
+
   const edgePan = Gesture.Pan()
     .maxPointers(1)
     .activeOffsetX([-12, 12])
@@ -400,11 +409,6 @@ export default function TheaterScreen() {
       mode.value = 'idle';
       runOnJS(setHudJs)(true);
     });
-
-  const mode = useSharedValue<'idle' | 'brightness' | 'volume' | 'scrub'>('idle');
-  const startY = useSharedValue(0);
-  const startX = useSharedValue(0);
-  const base = useSharedValue(0);
 
   const applyBrightness = async (v: number) => {
     try {

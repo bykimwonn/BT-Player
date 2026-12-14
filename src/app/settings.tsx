@@ -110,6 +110,14 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
+          <Row label="Adaptive sound" hint="Auto-tune bass & width for speaker / Bluetooth / wired">
+            <Switch
+              value={s.adaptiveSound}
+              onValueChange={(v) => s.set('adaptiveSound', v)}
+              trackColor={{ true: colors.accent, false: colors.surfaceRaised }}
+              thumbColor={colors.text}
+            />
+          </Row>
           <Row label="Default sleep timer" hint="0 = off">
             <Stepper value={s.defaultSleepMinutes} onChange={(v) => s.set('defaultSleepMinutes', v)} suffix="m" step={5} min={0} max={180} />
           </Row>

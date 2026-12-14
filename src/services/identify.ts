@@ -51,17 +51,28 @@ export async function identifySong(): Promise<IdentifyResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   let data: AudDResponse;
+  let res: Response;
   try {
-    const res = await fetch('https://api.audd.io/', {
+    res = await fetch('https://api.audd.io/', {
       method: 'POST',
       body: form,
       signal: controller.signal,
     });
-    data = (await res.json()) as AudDResponse;
-  } catch {
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg.toLowerCase().includes('abort')) {
+      throw new Error('IDENTIFY TIMED OUT — CHECK CONNECTION');
+    }
     throw new Error('NETWORK FAILED — CHECK CONNECTION');
   } finally {
     clearTimeout(timeout);
+  }
+  try {
+    data = (await res.json()) as AudDResponse;
+  } catch {
+    throw new Error(
+      res.ok ? 'AUDD RETURNED BAD DATA — TRY AGAIN' : `AUDD HTTP ${res.status} — TRY LATER`
+    );
   }
 
   if (data.status !== 'success' || !data.result?.title) {

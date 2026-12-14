@@ -855,10 +855,14 @@ class BtPlayerCoreModule : Module() {
       val google = cm.getCookie("https://accounts.google.com") ?: ""
       val yt = cm.getCookie("https://www.youtube.com") ?: ""
       val tt = cm.getCookie("https://www.tiktok.com") ?: ""
-      val youtubeOk =
-        google.contains("SID=") || google.contains("APISID=") ||
-          yt.contains("SID=") || yt.contains("APISID=")
-      val tiktokOk = tt.contains("sessionid=")
+      // Modern Google logins may only expose __Secure-* cookie variants.
+      val googleMarkers = listOf(
+        "SID=", "APISID=", "HSID=", "LSID=",
+        "__Secure-1PSID=", "__Secure-3PSID=", "__Secure-1PSIDTS="
+      )
+      val youtubeOk = googleMarkers.any { google.contains(it) } ||
+        googleMarkers.any { yt.contains(it) }
+      val tiktokOk = tt.contains("sessionid=") || tt.contains("sessionid_ss=")
       mapOf("youtube" to youtubeOk, "tiktok" to tiktokOk)
     } catch (t: Throwable) {
       Log.w("BtPlayerCore", "webSessionStatus failed", t)

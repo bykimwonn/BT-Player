@@ -74,6 +74,8 @@ export type SettingsState = {
   batteryHintShown: boolean;
   // appearance
   stageGyroTilt: boolean;
+  /** Adaptive Output engine — auto-tune DSP for the connected output. */
+  adaptiveSound: boolean;
   stageTerrain: boolean;
   vizMode: VizMode; // §4 visualizer modes — full / disc / terrain / ribbon
   reduceTransparency: boolean;
@@ -160,6 +162,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       batteryHintShown: false,
 
       stageGyroTilt: true,
+      adaptiveSound: true,
       stageTerrain: true,
       vizMode: 'full',
       reduceTransparency: false,
