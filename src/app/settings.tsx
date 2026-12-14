@@ -52,16 +52,15 @@ export default function SettingsScreen() {
   const [antiKill, setAntiKill] = useState<AntiKillStatus | null>(null);
   const [cacheCleared, setCacheCleared] = useState(false);
   const [authService, setAuthService] = useState<'youtube' | null>(null);
-  const [session, setSession] = useState<{ youtube: boolean; tiktok: boolean }>({ youtube: false, tiktok: false });
+  const [session, setSession] = useState<{ youtube: boolean }>({ youtube: false });
 
   const refreshSessions = useCallback(async () => {
     try {
       await btPlayer.webSessionInit();
       const st = await btPlayer.webSessionStatus();
-      setSession({ youtube: !!st?.youtube, tiktok: !!st?.tiktok });
+      setSession({ youtube: !!st?.youtube });
       const set = useSettings.getState().set;
       set('youtubeConnected', !!st?.youtube);
-      set('tiktokConnected', !!st?.tiktok);
     } catch {
       /* keep last known state */
     }
@@ -305,7 +304,6 @@ export default function SettingsScreen() {
                   void btPlayer.webSessionClear('youtube').then(() => {
                     const set = useSettings.getState().set;
                     set('youtubeConnected', false);
-                    if (s.feedWebSource === 'youtube') set('feedWebSource', null);
                     // removeAllCookies wipes every service — re-check both.
                     void refreshSessions();
                   });
@@ -407,25 +405,6 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
-          <Row label="Terrain mesh">
-            <Switch
-              value={s.stageTerrain}
-              onValueChange={(v) => s.set('stageTerrain', v)}
-              trackColor={{ true: colors.cyan, false: colors.surfaceRaised }}
-              thumbColor={colors.text}
-            />
-          </Row>
-          <Row label="Stage visualizer" hint={`${s.vizMode.toUpperCase()} · FULL / DISC / TERRAIN / RIBBON`}>
-            <Pressable
-              style={styles.fixBtn}
-              onPress={() => {
-                const order = (['full', 'disc', 'terrain', 'ribbon'] as const);
-                s.set('vizMode', order[(order.indexOf(s.vizMode) + 1) % order.length]);
-              }}
-            >
-              <Text style={styles.fixText}>CYCLE</Text>
-            </Pressable>
-          </Row>
           <Row label="Vault biometric lock">
             <Switch
               value={s.vaultAuthEnabled}
@@ -454,7 +433,7 @@ export default function SettingsScreen() {
         </Section>
       </ScrollView>
 
-      {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
+      {authService ? <AuthWebView onClose={() => setAuthService(null)} /> : null}
     </SafeAreaView>
   );
 }

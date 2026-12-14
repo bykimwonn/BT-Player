@@ -886,6 +886,49 @@ class BtPlayerCoreModule : Module() {
     RollingPool.statusJson()
   }
 
+  /**
+   * Frame-zero JPEG for a video URI — powers the Video workspace thumbnails.
+   * Extracted once with MediaMetadataRetriever, then cached in cacheDir so
+   * subsequent launches are a plain file read.
+   */
+  AsyncFunction("videoThumb") { uri: String ->
+    try {
+      val digest = java.security.MessageDigest.getInstance("MD5")
+        .digest(uri.toByteArray())
+        .joinToString("") { ((it.toInt() and 0xff) + 0x100).toString(16).substring(1) }
+      val out = java.io.File(context.cacheDir, "vthumb_$digest.jpg")
+      if (out.exists() && out.length() > 0L) {
+        "file://${out.absolutePath}"
+      } else {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+          retriever.setDataSource(context, android.net.Uri.parse(uri))
+          val frame = retriever.getFrameAtTime(
+            0,
+            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+          )
+          if (frame == null) {
+            ""
+          } else {
+            java.io.FileOutputStream(out).use { fos ->
+              frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, fos)
+            }
+            frame.recycle()
+            "file://${out.absolutePath}"
+          }
+        } finally {
+          try {
+            retriever.release()
+          } catch (_: Throwable) {
+          }
+        }
+      }
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "videoThumb failed", t)
+      ""
+    }
+  }
+
   AsyncFunction("poolList") { offset: Int, limit: Int ->
     RollingPool.listJson(offset, limit)
   }

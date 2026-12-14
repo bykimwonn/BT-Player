@@ -122,6 +122,7 @@ export const btPlayer = {
   // — rolling offline pool (Module 3) —
   poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
   poolStatus: (): Promise<string> => BtPlayerCore.poolStatus(),
+  videoThumb: (uri: string): Promise<string> => BtPlayerCore.videoThumb(uri),
   poolList: (offset: number, limit: number): Promise<string> => BtPlayerCore.poolList(offset, limit),
   poolMarkWatched: (videoId: string, currentIndex: number): Promise<void> =>
     BtPlayerCore.poolMarkWatched(videoId, currentIndex),
