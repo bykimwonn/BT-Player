@@ -124,7 +124,7 @@ jobs:
           NODE_OPTIONS: '--max-old-space-size=1536'
         run: |
           set -o pipefail
-          if nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
+          if nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 -Pkotlin.compiler.execution.strategy=in-process '-Pexpo.inlineModules.watchedDirectories=[]' 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then
             echo "assembleRelease succeeded"
           else
             STATUS=$?
