@@ -230,7 +230,7 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
           />
-          <Row label="OpenSubtitles app key" hint="Needed for automatic online lookup; local/embedded/manual SRT works without it">
+          <Row label="OpenSubtitles app key" hint="Required for online auto-fetch; adjacent or manually imported SRT/VTT works without it">
             <View />
           </Row>
           <TextInput
