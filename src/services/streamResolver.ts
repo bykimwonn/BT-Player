@@ -120,6 +120,114 @@ export async function fetchSearchFeed(topic: string): Promise<FeedItem[]> {
   return out;
 }
 
+// ─── direct stream resolution (offline pool + background music) ──────────────
+// YouTube's `player` endpoint with mobile clients returns direct (unciphered)
+// stream URLs. Tried in order: ANDROID → IOS → watch-page regex fallback.
+const streamUrlCache = new Map<string, { url: string; at: number }>();
+const STREAM_TTL_MS = 30 * 60_000;
+const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+
+function pickMuxedUrl(data: Record<string, unknown>): string | null {
+  const sd = (data.streamingData ?? {}) as Record<string, unknown>;
+  const formats = Array.isArray(sd.formats) ? (sd.formats as Record<string, unknown>[]) : [];
+  const mp4 = formats.filter((f) => String(f.mimeType ?? '').includes('video/mp4') && f.url);
+  mp4.sort((a, b) => Number(b.height ?? 0) - Number(a.height ?? 0));
+  if (mp4.length > 0) return String(mp4[0].url);
+  // Some clients only ship adaptive (video-only) MP4 — usable for video pool
+  // only when an audio twin exists; skip rather than store silent files.
+  return null;
+}
+
+function pickAudioUrl(data: Record<string, unknown>): string | null {
+  const sd = (data.streamingData ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(sd.adaptiveFormats)
+    ? (sd.adaptiveFormats as Record<string, unknown>[])
+    : [];
+  const audios = list.filter((f) => String(f.mimeType ?? '').startsWith('audio/') && f.url);
+  if (audios.length === 0) return null;
+  const m4a = audios.filter((f) => String(f.mimeType ?? '').includes('mp4'));
+  const pool = m4a.length > 0 ? m4a : audios;
+  pool.sort((a, b) => Number(b.bitrate ?? 0) - Number(a.bitrate ?? 0));
+  return String(pool[0].url);
+}
+
+async function playerApiUrl(
+  videoId: string,
+  clientName: string,
+  clientVersion: string
+): Promise<Record<string, unknown> | null> {
+  const body = JSON.stringify({
+    context: {
+      client: {
+        clientName,
+        clientVersion,
+        hl: 'en',
+        gl: 'US',
+        ...(clientName === 'ANDROID' ? { androidSdkVersion: 30 } : {}),
+      },
+    },
+    videoId,
+    contentCheckOk: true,
+    racyCheckOk: true,
+  });
+  const txt = await btPlayer.webPost(
+    `https://www.youtube.com/youtubei/v1/player?key=${YT_WEB_KEY}&prettyPrint=false`,
+    body
+  );
+  if (!txt) return null;
+  try {
+    return JSON.parse(txt) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve a direct stream URL for a video id.
+ * - `audioOnly` → best MP4 audio (background music mode).
+ * - otherwise → highest muxed MP4 (plays with sound; offline pool files).
+ * Returns null when YouTube offers no direct URL for this video.
+ */
+export async function resolveStreamUrl(videoId: string, audioOnly = false): Promise<string | null> {
+  if (!videoId) return null;
+  const key = `${videoId}:${audioOnly ? 'a' : 'v'}`;
+  const hit = streamUrlCache.get(key);
+  if (hit && Date.now() - hit.at < STREAM_TTL_MS) return hit.url;
+
+  const clients: [string, string][] = [
+    ['ANDROID', '19.09.37'],
+    ['IOS', '20.10.3'],
+  ];
+  for (const [name, ver] of clients) {
+    const data = await playerApiUrl(videoId, name, ver);
+    if (!data) continue;
+    const url = audioOnly ? pickAudioUrl(data) : pickMuxedUrl(data);
+    if (url) {
+      streamUrlCache.set(key, { url, at: Date.now() });
+      return url;
+    }
+  }
+
+  // Last resort: the watch page embeds ytInitialPlayerResponse for many
+  // videos without signature encryption.
+  try {
+    const html = await btPlayer.webFetch(`https://www.youtube.com/watch?v=${videoId}&hl=en`);
+    if (html) {
+      const m = html.match(/"url":"(https:\/\/[^"]*googlevideo\.com\/videoplayback[^"]*)"/);
+      if (m) {
+        const url = m[1].replace(/\\u0026/g, '&').replace(/\\u003d/g, '=').replace(/\\/g, '');
+        if (!audioOnly || url.includes('mime=audio')) {
+          streamUrlCache.set(key, { url, at: Date.now() });
+          return url;
+        }
+      }
+    }
+  } catch {
+    /* fall through */
+  }
+  return null;
+}
+
 /** Silent topic fetch — returns items without touching the feed store. */
 export async function fetchTopic(topic: string): Promise<FeedItem[]> {
   const base = useSettings.getState().streamResolverUrl.trim();

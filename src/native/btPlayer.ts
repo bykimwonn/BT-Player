@@ -54,6 +54,7 @@ export const btPlayer = {
   previous: () => BtPlayerCore.previous(),
   setQueue: (items: { id: string; uri: string; title: string; artist: string; durationMs: number }[], startIndex: number, startPositionMs: number) =>
     BtPlayerCore.setQueue(JSON.stringify(items), Number(startIndex) || 0, Number(startPositionMs) || 0),
+  removeQueueItem: (index: number) => BtPlayerCore.removeQueueItem(Number(index) || 0),
   setShuffle: (enabled: boolean) => BtPlayerCore.setShuffle(enabled),
   setRepeatMode: (mode: number) => BtPlayerCore.setRepeatMode(mode),
   setCrossfadeSeconds: (seconds: number) => BtPlayerCore.setCrossfadeSeconds(Number(seconds) || 0),
@@ -118,6 +119,10 @@ export const btPlayer = {
   },
   webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
   webFetch: (url: string): Promise<string> => BtPlayerCore.webFetch(url),
+  webPost: (url: string, body: string): Promise<string> => BtPlayerCore.webPost(url, body),
+  editTrackMediaMeta: (id: string, title: string, artist: string): Promise<boolean> =>
+    BtPlayerCore.editTrackMediaMeta(id, title, artist),
+  setRingtone: (uri: string): Promise<string> => BtPlayerCore.setRingtone(uri),
 
   // — rolling offline pool (Module 3) —
   poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
@@ -134,6 +139,8 @@ export const btPlayer = {
     BtPlayerCore.poolConfigure(dataMode, targetSize),
   poolSaveNow: (item: unknown): Promise<string> => BtPlayerCore.poolSaveNow(JSON.stringify(item)),
   poolKickRefill: (): Promise<void> => BtPlayerCore.poolKickRefill(),
+  poolNote: (json: string): Promise<void> => BtPlayerCore.poolNote(json),
+  poolRemove: (videoId: string): Promise<boolean> => BtPlayerCore.poolRemove(videoId),
 
   // — Engine 2: universal FFmpeg video engine —
   videoOpen: (uri: string, autoplay: boolean): Promise<void> => BtPlayerCore.videoOpen(uri, autoplay),

@@ -224,11 +224,50 @@ object RollingPool {
       } finally {
         db.endTransaction()
       }
-      if (added > 0) scheduleRefill()
+      // Recycle rows that burned every attempt (expired stream URLs etc.) so
+      // claimNext never keeps hitting dead entries ahead of fresh candidates.
+      try {
+        db.execSQL(
+          "DELETE FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts>=$MAX_ATTEMPTS AND is_pinned=0"
+        )
+      } catch (_: Throwable) {
+      }
+      if (added > 0) {
+        prefs.edit().putLong("lastRefillAt", System.currentTimeMillis()).apply()
+        scheduleRefill()
+      }
       added
     } catch (t: Throwable) {
       Log.w(TAG, "addCandidates failed", t)
       0
+    }
+  }
+
+  /** JS-side refill stats (last fetch/resolve counts) for the ⋮ diagnostics. */
+  fun noteRefill(json: String) {
+    try {
+      prefs.edit().putString("lastRefillNote", json).apply()
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** Explicit delete from the vault — removes the file and the row. */
+  fun removeRow(videoId: String): Boolean {
+    return try {
+      val path = database().rawQuery(
+        "SELECT local_file_path FROM rolling_feed_pool WHERE video_id=?",
+        arrayOf(videoId)
+      ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+      if (!path.isNullOrEmpty()) {
+        try {
+          File(path).delete()
+        } catch (_: Throwable) {
+        }
+      }
+      database().delete("rolling_feed_pool", "video_id=?", arrayOf(videoId)) > 0
+    } catch (t: Throwable) {
+      Log.w(TAG, "removeRow failed", t)
+      false
     }
   }
 
@@ -269,6 +308,9 @@ object RollingPool {
         .put("target", targetSize())
         .put("currentIndex", currentIndex())
         .put("dataMode", dataMode())
+        .put("lastRefillAt", prefs.getLong("lastRefillAt", 0L))
+        .put("lastRefillNote", prefs.getString("lastRefillNote", "") ?: "")
+        .put("lastDownloadError", prefs.getString("lastDownloadError", "") ?: "")
         .toString()
     } catch (t: Throwable) {
       Log.w(TAG, "statusJson failed", t)
@@ -580,6 +622,12 @@ object RollingPool {
       conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
       val code = conn.responseCode
       if (code !in 200..299) throw java.io.IOException("HTTP $code")
+      // Guard: a watch-page / consent / error response must never be saved as
+      // a playable file — reject HTML/JSON and let attempts++ recycle the row.
+      val ct = (conn.contentType ?: "").lowercase()
+      if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain")) {
+        throw java.io.IOException("non-video content-type=$ct")
+      }
       conn.inputStream.use { input ->
         FileOutputStream(tmp).use { out ->
           val buf = ByteArray(64 * 1024)
@@ -598,6 +646,13 @@ object RollingPool {
       finalizeRow(row.videoId, dest, dest.length())
     } catch (t: Throwable) {
       Log.w(TAG, "download failed for ${row.videoId}: ${t.message}")
+      try {
+        prefs.edit()
+          .putString("lastDownloadError", "${row.videoId}: ${t.message}")
+          .putLong("lastDownloadAt", System.currentTimeMillis())
+          .apply()
+      } catch (_: Throwable) {
+      }
       try {
         tmp.delete()
       } catch (_: Throwable) {
@@ -737,6 +792,15 @@ class PoolRefillWorker(context: Context, params: WorkerParameters) : CoroutineWo
         a.await()
         b.await()
         c.await()
+      }
+      // The queue is drained: ask JS for fresh candidates when the pool is
+      // still short — this is what keeps the engine topped up while the app
+      // is open, independent of network-transition events.
+      if (RollingPool.deficit() > 0) {
+        try {
+          RollingPool.onNeedsRefill?.invoke()
+        } catch (_: Throwable) {
+        }
       }
       // Requeue only while real downloads remain — never idle-loop on deficit
       // (fresh candidates arrive via addCandidates / onNeedsRefill).

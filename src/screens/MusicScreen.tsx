@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Modal,
   Pressable,
@@ -63,6 +64,7 @@ export function MusicScreen() {
   const updateEntries = useYtm((s) => s.updateEntries);
   const removePlaylist = useYtm((s) => s.removePlaylist);
   const removeTrack = useLibrary((s) => s.removeTrack);
+  const updateTrackMeta = useLibrary((s) => s.updateTrackMeta);
 
   // ── sort + long-press track actions ──
   type SortKey = 'NEWEST' | 'OLDEST' | 'MOST_PLAYED' | 'FAVS_FIRST' | 'TITLE' | 'ARTIST';
@@ -78,6 +80,10 @@ export function MusicScreen() {
   const [sortOpen, setSortOpen] = useState(false);
   const [playStats, setPlayStats] = useState<Record<string, { plays: number }>>({});
   const [actionTrack, setActionTrack] = useState<LibraryTrack | null>(null);
+  const [editTrack, setEditTrack] = useState<LibraryTrack | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [statsOpen, setStatsOpen] = useState(false);
   const [pickTrack, setPickTrack] = useState<LibraryTrack | null>(null);
   const [plLists, setPlLists] = useState<Playlist[]>([]);
   const [newPlName, setNewPlName] = useState('');
@@ -114,6 +120,29 @@ export function MusicScreen() {
     setActionTrack(null);
     const ok = await btPlayer.deleteMedia(t.uri).catch(() => false);
     if (ok) removeTrack(t.id);
+    else Alert.alert('DELETE', 'Could not delete this track (permission or file missing).');
+  };
+
+  const doSetRingtone = async (t: LibraryTrack) => {
+    setActionTrack(null);
+    const res = await btPlayer.setRingtone(t.uri).catch(() => 'FAILED: request error');
+    Alert.alert('RINGTONE', res === 'OK' ? `"${t.title}" is now your ringtone.` : res);
+  };
+
+  const openEditMeta = (t: LibraryTrack) => {
+    setEditTrack(t);
+    setEditTitle(t.title);
+    setEditArtist(t.artist);
+    setActionTrack(null);
+  };
+
+  const doSaveMeta = async () => {
+    if (!editTrack) return;
+    const title = editTitle.trim() || editTrack.title;
+    const artist = editArtist.trim() || editTrack.artist;
+    const ok = await btPlayer.editTrackMediaMeta(editTrack.id, title, artist).catch(() => false);
+    if (ok) updateTrackMeta(editTrack.id, title, artist);
+    setEditTrack(null);
   };
 
   // Lazy folder map — only fetched when the FOLDERS chip is first used.
@@ -317,6 +346,9 @@ export function MusicScreen() {
             {SORTS.find((s) => s.id === sortKey)?.label}
           </Text>
         </Pressable>
+        <Pressable style={styles.chip} onPress={() => setStatsOpen(true)}>
+          <Text style={styles.chipText}>STATS</Text>
+        </Pressable>
       </ScrollView>
 
       {/* §3 folder sub-chips */}
@@ -341,6 +373,12 @@ export function MusicScreen() {
             ))
           )}
         </ScrollView>
+      ) : null}
+
+      {mode !== 'PLAYLISTS' && tracks.length > 0 ? (
+        <Text style={styles.listStatus}>
+          {filtered.length} TRACKS · {SORTS.find((s) => s.id === sortKey)?.label}
+        </Text>
       ) : null}
 
       {mode === 'PLAYLISTS' ? (
@@ -433,6 +471,14 @@ export function MusicScreen() {
               >
                 <Ionicons name="add-circle-outline" size={20} color={colors.accent} />
                 <Text style={styles.actRowText}>ADD TO PLAYLIST</Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => openEditMeta(actionTrack)}>
+                <Ionicons name="create-outline" size={20} color={colors.accent} />
+                <Text style={styles.actRowText}>EDIT TITLE / ARTIST</Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => void doSetRingtone(actionTrack)}>
+                <Ionicons name="notifications-outline" size={20} color={colors.cyan} />
+                <Text style={styles.actRowText}>SET AS RINGTONE</Text>
               </Pressable>
               <Pressable
                 style={styles.actRow}
@@ -553,6 +599,81 @@ export function MusicScreen() {
                   </Text>
                 </Pressable>
               ))}
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      {/* edit title / artist — writes through MediaStore */}
+      {editTrack ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setEditTrack(null)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setEditTrack(null)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle}>EDIT TRACK</Text>
+              <Text style={styles.actSub} numberOfLines={1}>
+                {editTrack.filename}
+              </Text>
+              <TextInput
+                value={editTitle}
+                onChangeText={setEditTitle}
+                placeholder="TITLE"
+                placeholderTextColor={colors.textFaint}
+                style={styles.createInput}
+              />
+              <View style={{ height: 8 }} />
+              <TextInput
+                value={editArtist}
+                onChangeText={setEditArtist}
+                placeholder="ARTIST"
+                placeholderTextColor={colors.textFaint}
+                style={styles.createInput}
+              />
+              <Pressable style={styles.editSaveBtn} onPress={() => void doSaveMeta()}>
+                <Text style={styles.createBtnText}>SAVE</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      {/* playback stats — top tracks by play count */}
+      {statsOpen ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setStatsOpen(false)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setStatsOpen(false)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle}>PLAYBACK STATS</Text>
+              {(() => {
+                const entries = Object.entries(playStats).sort(
+                  (a, b) => b[1].plays - a[1].plays
+                );
+                const total = entries.reduce((sum, [, v]) => sum + v.plays, 0);
+                return (
+                  <>
+                    <Text style={styles.actSub}>
+                      {total} PLAYS · {entries.length} TRACKS PLAYED
+                    </Text>
+                    {entries.length === 0 ? (
+                      <Text style={styles.actEmpty}>NO PLAYS RECORDED YET — PLAY SOMETHING</Text>
+                    ) : (
+                      entries.slice(0, 8).map(([id, v], i) => {
+                        const t = tracks.find((x) => x.id === id);
+                        return (
+                          <View key={id} style={styles.statRow}>
+                            <Text style={styles.statRank}>{i + 1}</Text>
+                            <Text style={styles.statTitle} numberOfLines={1}>
+                              {(t?.title ?? id).toUpperCase()}
+                            </Text>
+                            <Text style={styles.statPlays}>{v.plays}×</Text>
+                          </View>
+                        );
+                      })
+                    )}
+                  </>
+                );
+              })()}
+              <Pressable style={styles.editSaveBtn} onPress={() => setStatsOpen(false)}>
+                <Text style={styles.createBtnText}>CLOSE</Text>
+              </Pressable>
             </Pressable>
           </Pressable>
         </Modal>
@@ -878,6 +999,33 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
   },
   createBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.bg },
+  editSaveBtn: {
+    marginTop: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+    paddingVertical: 13,
+  },
+  listStatus: {
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 1.3,
+    color: colors.textFaint,
+    paddingHorizontal: 18,
+    paddingBottom: 6,
+  },
+  statRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    borderTopWidth: 1,
+    borderTopColor: colors.hairline,
+  },
+  statRank: { fontFamily: fonts.mono, fontSize: 11, color: colors.accent, width: 18, textAlign: 'center' },
+  statTitle: { flex: 1, fontFamily: fonts.bodyMedium, fontSize: 13, color: colors.text },
+  statPlays: { fontFamily: fonts.mono, fontSize: 11, color: colors.textDim },
 
   listArea: { flex: 1, flexDirection: 'row' },
   listContent: { paddingHorizontal: 16, paddingRight: 26, paddingBottom: 120 },

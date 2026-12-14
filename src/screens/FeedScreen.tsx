@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import PagerView from 'react-native-pager-view';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,7 +17,7 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { TOPICS, useFeed, type FeedItem } from '../stores/feedStore';
 import { useSettings } from '../stores/settingsStore';
-import { resolveFeed, fetchTopic } from '../services/streamResolver';
+import { resolveFeed, fetchTopic, resolveStreamUrl } from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
@@ -25,6 +35,9 @@ type PoolStats = {
   pinned: number;
   target: number;
   currentIndex: number;
+  lastRefillAt?: number;
+  lastRefillNote?: string;
+  lastDownloadError?: string;
 };
 
 type OfflineRow = {
@@ -45,7 +58,7 @@ type OfflineRow = {
  * the exact "10 videos ahead" auto-delete sweep.
  */
 export function FeedScreen() {
-  const { items, topic, resolverOk } = useFeed();
+  const { items, topic } = useFeed();
   const setTopic = useFeed((s) => s.setTopic);
   const poolDataMode = useSettings((s) => s.poolDataMode);
   const ytConnected = useSettings((s) => s.youtubeConnected);
@@ -53,6 +66,8 @@ export function FeedScreen() {
   const [page, setPage] = useState(0);
   const [topH, setTopH] = useState(64);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [newTopic, setNewTopic] = useState('');
+  const setSetting = useSettings((s) => s.set);
 
   // — rolling pool state —
   const [source, setSource] = useState<'ONLINE' | 'OFFLINE'>('ONLINE');
@@ -62,7 +77,6 @@ export function FeedScreen() {
   const [pinnedMap, setPinnedMap] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
   const [authService, setAuthService] = useState<'youtube' | null>(null);
-  const lastRefillRef = useRef(0);
   const topicCycleRef = useRef(0);
 
   const showToast = (msg: string) => {
@@ -101,33 +115,88 @@ export function FeedScreen() {
     };
   }, []);
 
-  // Module 3 — refill loop: native asks for fresh candidates on reconnect /
-  // deficit; we rotate topics silently (never disturbs the visible feed).
-  useEffect(() => {
-    const sub = btPlayer.onPoolNeedsRefill(() => {
-      if (poolDataMode === 'WIFI_ONLY') return;
-      const now = Date.now();
-      if (now - lastRefillRef.current < 4000) return;
-      lastRefillRef.current = now;
-      const t = TOPICS[topicCycleRef.current % TOPICS.length];
-      topicCycleRef.current++;
-      void fetchTopic(t).then((more) => {
-        const cands = more.map(toCandidate).filter((c): c is NonNullable<typeof c> => c != null);
-        if (cands.length > 0) void btPlayer.poolAddCandidates(cands).catch(() => {});
-      });
-    });
-    return () => sub.remove();
-  }, [poolDataMode]);
+  // ── refill engine ──────────────────────────────────────────────────────
+  // The pool only fills when candidates carry REAL stream URLs — so each
+  // cycle scrapes a topic, resolves each id through the YouTube player API
+  // (direct googlevideo URL), inserts, then kicks the download worker.
+  // Runs on: native deficit event · 20s tick · one delayed first kick.
+  const customTopics = useSettings((s) => s.customFeedTopics);
+  const refillBusyRef = useRef(false);
 
-  // Look-ahead injection: AGGRESSIVE feeds everything resolved; SMART only
-  // the next 10; WIFI_ONLY never injects (zero background downloads).
+  const runRefillCycle = async () => {
+    if (refillBusyRef.current || poolDataMode === 'WIFI_ONLY') return;
+    refillBusyRef.current = true;
+    try {
+      const st = JSON.parse((await btPlayer.poolStatus()) || '{}') as PoolStats;
+      if ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0) return;
+      if ((st.ready ?? 0) >= (st.target ?? 3000)) return;
+      const chips = [...TOPICS, ...customTopics];
+      const t = chips[topicCycleRef.current % chips.length];
+      topicCycleRef.current++;
+      const items = await fetchTopic(t);
+      let resolveOk = 0;
+      let resolveFail = 0;
+      const cands: {
+        videoId: string;
+        url: string;
+        title: string;
+        creator: string;
+        topic: string;
+        durationMs: number;
+      }[] = [];
+      for (const it of items.slice(0, 8)) {
+        const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
+        if (!vid) continue;
+        const url = await resolveStreamUrl(vid, false);
+        if (url) {
+          resolveOk++;
+          cands.push({
+            videoId: vid,
+            url,
+            title: it.title,
+            creator: it.creator,
+            topic: it.topic,
+            durationMs: it.durationMs,
+          });
+        } else {
+          resolveFail++;
+        }
+      }
+      if (cands.length > 0) {
+        await btPlayer.poolAddCandidates(cands);
+        await btPlayer.poolKickRefill();
+      }
+      void btPlayer.poolNote(
+        JSON.stringify({
+          fetchAt: Date.now(),
+          fetched: items.length,
+          resolveOk,
+          resolveFail,
+          added: cands.length,
+          topic: t,
+        })
+      );
+    } catch {
+      /* diagnostics only — never disturb the feed */
+    } finally {
+      refillBusyRef.current = false;
+    }
+  };
+
   useEffect(() => {
-    if (source !== 'ONLINE' || !resolverOk || items.length === 0) return;
-    if (poolDataMode === 'WIFI_ONLY') return;
-    const slice = poolDataMode === 'SMART_MOBILE' ? items.slice(page + 1, page + 11) : items;
-    const cands = slice.map(toCandidate).filter((c): c is NonNullable<typeof c> => c != null);
-    if (cands.length > 0) void btPlayer.poolAddCandidates(cands).catch(() => {});
-  }, [items, page, source, resolverOk, poolDataMode]);
+    const sub = btPlayer.onPoolNeedsRefill(() => void runRefillCycle());
+    const iv = setInterval(() => void runRefillCycle(), 20_000);
+    const first = setTimeout(() => void runRefillCycle(), 2_500);
+    return () => {
+      sub.remove();
+      clearInterval(iv);
+      clearTimeout(first);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poolDataMode, customTopics]);
+
+  // Candidate injection is centralized in runRefillCycle so only resolved
+  // direct stream URLs enter the download queue (never watch-page HTML URLs).
 
   // Offline vault load (LIMIT-30 pages live in native; first page here).
   const loadOffline = async () => {
@@ -242,14 +311,71 @@ export function FeedScreen() {
               }
             }}
           />
+          <Text style={styles.menuSection}>POOL ENGINE · HOLD A CUSTOM TOPIC TO REMOVE</Text>
+          <View style={styles.diagBox}>
+            <Text style={styles.diagLine}>
+              {pool?.ready ?? 0}/{pool?.target ?? 3000} READY · Q{pool?.queued ?? 0} · DL
+              {pool?.downloading ?? 0}
+            </Text>
+            <Text style={styles.diagLine} numberOfLines={1}>
+              {pool?.lastRefillAt
+                ? `LAST REFILL ${new Date(pool.lastRefillAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : 'NO REFILL YET'}
+              {refillNoteLabel(pool?.lastRefillNote)}
+            </Text>
+            {pool?.lastDownloadError ? (
+              <Text style={styles.diagErr} numberOfLines={2}>
+                DL ERR: {pool.lastDownloadError}
+              </Text>
+            ) : null}
+          </View>
+          <Pressable style={styles.refillBtn} onPress={() => void runRefillCycle()}>
+            <Ionicons name="refresh" size={14} color={colors.bg} />
+            <Text style={styles.refillBtnText}>REFILL NOW</Text>
+          </Pressable>
           <Text style={styles.menuSection}>TOPIC</Text>
           <TopicChips
             topic={topic}
+            custom={customTopics}
             onSelect={(t) => {
               setTopic(t);
               setMenuOpen(false);
             }}
+            onRemove={(t) =>
+              setSetting(
+                'customFeedTopics',
+                customTopics.filter((x) => x !== t)
+              )
+            }
           />
+          <View style={styles.topicAddRow}>
+            <TextInput
+              value={newTopic}
+              onChangeText={setNewTopic}
+              placeholder="NEW TOPIC…"
+              placeholderTextColor={colors.textFaint}
+              style={styles.topicAddInput}
+              autoCapitalize="none"
+            />
+            <Pressable
+              style={styles.topicAddBtn}
+              onPress={() => {
+                const t = newTopic.trim();
+                if (!t) return;
+                const all = [...TOPICS, ...customTopics];
+                if (!all.some((x) => x.toLowerCase() === t.toLowerCase())) {
+                  setSetting('customFeedTopics', [...customTopics, t]);
+                }
+                setTopic(t);
+                setNewTopic('');
+              }}
+            >
+              <Text style={styles.topicAddBtnText}>ADD</Text>
+            </Pressable>
+          </View>
         </Pressable>
       </Pressable>
     </Modal>
@@ -338,6 +464,7 @@ export function FeedScreen() {
           renderLoading={() => (
             <View style={styles.webLoading}>
               <ActivityIndicator color={colors.accent} />
+              <Text style={styles.webLoadingText}>LOADING FEED…</Text>
             </View>
           )}
         />
@@ -436,28 +563,6 @@ function ConnectionBadge({
       </Text>
     </Pressable>
   );
-}
-
-/** Map a feed item to a pool candidate (videoId parsed from the stream URL). */
-function toCandidate(item: FeedItem): {
-  videoId: string;
-  url: string;
-  title: string;
-  creator: string;
-  topic: string;
-  durationMs: number;
-} | null {
-  if (!item.uri) return null;
-  const videoId = item.uri.match(/([\w-]{11})/)?.[1] ?? item.id;
-  if (!videoId) return null;
-  return {
-    videoId,
-    url: item.uri,
-    title: item.title,
-    creator: item.creator,
-    topic: item.topic,
-    durationMs: item.durationMs,
-  };
 }
 
 function FeedPlayer({
@@ -633,13 +738,24 @@ function FeedPlayer({
   );
 }
 
-function TopicChips({ topic, onSelect }: { topic: string; onSelect: (t: string) => void }) {
+function TopicChips({
+  topic,
+  custom,
+  onSelect,
+  onRemove,
+}: {
+  topic: string;
+  custom?: string[];
+  onSelect: (t: string) => void;
+  onRemove?: (t: string) => void;
+}) {
   return (
     <View style={styles.chipsRow}>
-      {TOPICS.map((t) => (
+      {[...TOPICS, ...(custom ?? [])].map((t) => (
         <Pressable
           key={t}
           onPress={() => onSelect(t)}
+          onLongPress={() => onRemove?.(t)}
           style={[styles.chip, topic === t && styles.chipActive]}
         >
           <Text style={[styles.chipText, topic === t && styles.chipTextActive]}>{t}</Text>
@@ -647,6 +763,24 @@ function TopicChips({ topic, onSelect }: { topic: string; onSelect: (t: string) 
       ))}
     </View>
   );
+}
+
+/** Compact `topic → found → added (url ok/fail)` line for the diagnostics box. */
+function refillNoteLabel(note?: string): string {
+  if (!note) return '';
+  try {
+    const n = JSON.parse(note) as {
+      fetched?: number;
+      resolveOk?: number;
+      resolveFail?: number;
+      added?: number;
+      topic?: string;
+    };
+    const total = (n.resolveOk ?? 0) + (n.resolveFail ?? 0);
+    return ` · ${n.topic ?? ''}: ${n.fetched ?? 0} found → ${n.added ?? 0} added (url ${n.resolveOk ?? 0}/${total})`;
+  } catch {
+    return '';
+  }
 }
 
 function fallbackUrl(topic: string): string {
@@ -752,6 +886,47 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   menuGap: { height: 2 },
+  diagBox: {
+    backgroundColor: colors.bg,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    padding: 10,
+    gap: 4,
+  },
+  diagLine: { fontFamily: fonts.mono, fontSize: 10, color: colors.textDim, lineHeight: 14 },
+  diagErr: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.danger, lineHeight: 13 },
+  refillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingVertical: 11,
+  },
+  refillBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.4, color: colors.bg },
+  topicAddRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  topicAddInput: {
+    flex: 1,
+    fontFamily: fonts.monoRegular,
+    fontSize: 12,
+    color: colors.text,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  topicAddBtn: {
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  topicAddBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.accent },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 80, paddingHorizontal: 24 },
   centerText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.4, color: colors.textFaint, textAlign: 'center' },
   centerHint: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 1, color: colors.textFaint, textAlign: 'center' },
@@ -886,8 +1061,10 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
     backgroundColor: colors.bg,
   },
+  webLoadingText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.6, color: colors.textFaint },
   webGhostHint: { position: 'absolute', left: 12, bottom: 12 },
   webGhostText: {
     fontFamily: fonts.mono,

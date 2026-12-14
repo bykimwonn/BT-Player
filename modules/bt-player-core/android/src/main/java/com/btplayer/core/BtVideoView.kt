@@ -67,16 +67,32 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
 
   private fun applyRotation() {
     try {
+      val w = width
+      val h = height
+      val lp = playerView.layoutParams as LayoutParams
       playerView.rotation = rotationDeg.toFloat()
-      if (rotationDeg == 90 || rotationDeg == 270) {
-        // Rotated content must COVER the host (scale up, never shrink) so
-        // FILL truly fills the screen instead of letterboxing a small band.
-        val w = width.toFloat()
-        val h = height.toFloat()
-        val scale = if (w > 0f && h > 0f) maxOf(w / h, h / w) else 1f
-        playerView.scaleX = scale
-        playerView.scaleY = scale
+      if ((rotationDeg == 90 || rotationDeg == 270) && w > 0 && h > 0) {
+        // Box-swap: lay the player out transposed (h×w), center it in the
+        // host, then rotate — the rotated box maps EXACTLY onto the host.
+        // FILL covers with correct framing (no shrink-band, no 2× over-zoom)
+        // and FIT letterboxes correctly, at every rotation.
+        if (lp.width != h || lp.height != w) {
+          lp.width = h
+          lp.height = w
+          playerView.layoutParams = lp
+        }
+        playerView.translationX = (w - h) / 2f
+        playerView.translationY = (h - w) / 2f
+        playerView.scaleX = 1f
+        playerView.scaleY = 1f
       } else {
+        if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT) {
+          lp.width = LayoutParams.MATCH_PARENT
+          lp.height = LayoutParams.MATCH_PARENT
+          playerView.layoutParams = lp
+        }
+        playerView.translationX = 0f
+        playerView.translationY = 0f
         playerView.scaleX = 1f
         playerView.scaleY = 1f
       }

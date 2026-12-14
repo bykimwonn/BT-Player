@@ -313,6 +313,32 @@ class BTPlaybackService : MediaSessionService() {
     emitState()
   }
 
+  /** Remove one queue entry while preserving the current track position. */
+  fun removeQueueItem(index: Int) {
+    val p = player ?: return
+    val items = p.mediaItems.toMutableList()
+    if (index < 0 || index >= items.size) return
+    if (items.size == 1) {
+      p.stop()
+      p.clearMediaItems()
+      emitTrack()
+      emitState()
+      return
+    }
+    val currentIdx = p.currentMediaItemIndex
+    val wasReady = p.playWhenReady
+    val pos = p.currentPosition
+    items.removeAt(index)
+    val newIndex =
+      if (index < currentIdx) currentIdx - 1 else currentIdx.coerceAtMost(items.size - 1)
+    val resumeMs = if (index == currentIdx) 0L else pos
+    p.setMediaItems(items, newIndex, resumeMs)
+    p.prepare()
+    p.playWhenReady = wasReady
+    emitTrack()
+    emitState()
+  }
+
   fun setShuffle(enabled: Boolean) {
     player?.shuffleModeEnabled = enabled
     emitState()

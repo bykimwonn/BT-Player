@@ -127,6 +127,7 @@ class BtPlayerCoreModule : Module() {
     Function("setQueue") { itemsJson: String, startIndex: Int, startPositionMs: Double ->
       withMainService { it.setQueue(itemsJson, startIndex, startPositionMs) }
     }
+    Function("removeQueueItem") { index: Int -> withMainService { it.removeQueueItem(index) } }
     Function("setShuffle") { enabled: Boolean -> withMainService { it.setShuffle(enabled) } }
     Function("setRepeatMode") { mode: Int -> withMainService { it.setRepeatMode(mode) } }
     Function("setCrossfadeSeconds") { seconds: Double ->
@@ -968,6 +969,91 @@ class BtPlayerCoreModule : Module() {
 
   AsyncFunction("poolKickRefill") {
     RollingPool.scheduleRefill()
+  }
+
+  /** JS refill stats (fetch/resolve counts) surfaced in the feed ⋮ menu. */
+  AsyncFunction("poolNote") { json: String ->
+    RollingPool.noteRefill(json)
+  }
+
+  /** Explicit vault delete — file + row. */
+  AsyncFunction("poolRemove") { videoId: String ->
+    RollingPool.removeRow(videoId)
+  }
+
+  /**
+   * Raw POST for on-device JSON APIs (YouTube `player` endpoint — resolves
+   * direct stream URLs for the offline pool / background music). Returns the
+   * response body, or "" on failure — never throws.
+   */
+  AsyncFunction("webPost") { url: String, body: String ->
+    var conn: HttpURLConnection? = null
+    try {
+      val cm = android.webkit.CookieManager.getInstance()
+      val cookie = cm.getCookie(url)
+      conn = URL(url).openConnection() as HttpURLConnection
+      conn.instanceFollowRedirects = true
+      conn.connectTimeout = 15_000
+      conn.readTimeout = 15_000
+      conn.requestMethod = "POST"
+      conn.doOutput = true
+      conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      conn.setRequestProperty(
+        "User-Agent",
+        "Mozilla/5.0 (Linux; Android 14; Redmi 14C Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+      )
+      conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+      if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
+      conn.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
+      val code = conn.responseCode
+      if (code in 200..299) {
+        conn.inputStream.bufferedReader().use { it.readText() }
+      } else {
+        ""
+      }
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "webPost failed: $url", t)
+      ""
+    } finally {
+      try {
+        conn?.disconnect()
+      } catch (_: Throwable) {
+      }
+    }
+  }
+
+  /** MediaStore title/artist edit (Music long-press → EDIT). */
+  AsyncFunction("editTrackMediaMeta") { id: String, title: String, artist: String ->
+    try {
+      val uri = android.content.ContentUris.withAppendedId(
+        android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        id.toLong()
+      )
+      val cv = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.Audio.Media.TITLE, title)
+        put(android.provider.MediaStore.Audio.Media.ARTIST, artist)
+      }
+      context.contentResolver.update(uri, cv, null, null) > 0
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "editTrackMediaMeta failed", t)
+      false
+    }
+  }
+
+  /** Set the device ringtone from a MediaStore content URI. */
+  AsyncFunction("setRingtone") { uriString: String ->
+    try {
+      val uri = android.net.Uri.parse(uriString)
+      android.media.RingtoneManager.setActualDefaultRingtoneUri(
+        context,
+        android.media.RingtoneManager.TYPE_RINGTONE,
+        uri
+      )
+      "OK"
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "setRingtone failed", t)
+      "FAILED: ${t.message ?: t.javaClass.simpleName}"
+    }
   }
 
   // endregion

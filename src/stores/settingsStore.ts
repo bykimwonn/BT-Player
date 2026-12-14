@@ -63,6 +63,18 @@ export type SettingsState = {
   subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
   opensubKey: string; // ENGINE 4: OpenSubtitles Api-Key for auto .srt fetch
   feedTopic: string;
+  /** User-added feed topics beyond the built-in TOPICS list. */
+  customFeedTopics: string[];
+  /** Last playing track + position — powers the Home "continue" card. */
+  lastSession: {
+    id: string;
+    uri: string;
+    title: string;
+    artist: string;
+    durationMs: number;
+    positionMs: number;
+    at: number;
+  } | null;
   prebufferCount: number; // default 2
   // vault
   vaultAuthEnabled: boolean;
@@ -150,6 +162,8 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       subtitleTargetLang: 'en',
       opensubKey: '',
       feedTopic: 'For You',
+      customFeedTopics: [],
+      lastSession: null,
       prebufferCount: 2,
 
       vaultAuthEnabled: true,

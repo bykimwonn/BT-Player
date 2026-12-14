@@ -33,6 +33,8 @@ type LibraryState = {
   setTracks: (t: LibraryTrack[], excluded: number) => void;
   setScanState: (s: ScanState, err?: string | null) => void;
   removeTrack: (id: string) => void;
+  /** Local mirror after a MediaStore title/artist edit. */
+  updateTrackMeta: (id: string, title: string, artist: string) => void;
 };
 
 export const useLibrary = create<LibraryState>((set) => ({
@@ -59,6 +61,10 @@ export const useLibrary = create<LibraryState>((set) => ({
       }
       return { removedIds, tracks: s.tracks.filter((t) => t.id !== id) };
     }),
+  updateTrackMeta: (id, title, artist) =>
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.id === id ? { ...t, title, artist } : t)),
+    })),
 }));
 
 /**

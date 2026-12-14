@@ -28,7 +28,8 @@ import { useVideo } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
 import { btPlayer } from '../native/btPlayer';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
-import { enterGhostMode, exitGhostMode } from '../hooks/useEngine';
+import { enterGhostMode, exitGhostMode, playAudioQueue } from '../hooks/useEngine';
+import { resolveStreamUrl } from '../services/streamResolver';
 import { parseSubtitles, type Cue } from '../services/subtitles';
 import { fetchEnglishSubs } from '../services/autoSubs';
 import { translateCached, useLiveCaptions, prepareTranslation, targetLang } from '../services/translate';
@@ -75,6 +76,48 @@ export default function TheaterScreen() {
   const [cueTrans, setCueTrans] = useState<Record<number, string>>({});
 
   const [error, setError] = useState<string | null>(null);
+  const [bgNote, setBgNote] = useState<string | null>(null);
+  const [bgBusy, setBgBusy] = useState(false);
+
+  /**
+   * Background music: resolve an audio-only stream (YouTube) — or hand a
+   * local file straight over — to the native music engine, which keeps
+   * playing with the screen off and shows media controls in the shade.
+   */
+  const playAsMusic = async () => {
+    if (!item || bgBusy) return;
+    setBgBusy(true);
+    try {
+      const yt = item.uri.match(/(?:youtu\.be\/|v=|shorts\/)([\w-]{11})/)?.[1];
+      let url = item.uri;
+      if (yt) {
+        const resolved = await resolveStreamUrl(yt, true);
+        if (!resolved) {
+          setBgNote('NO AUDIO STREAM FOUND — TRY AGAIN');
+          setTimeout(() => setBgNote(null), 2600);
+          return;
+        }
+        url = resolved;
+      }
+      playAudioQueue(
+        [
+          {
+            id: `bg:${yt ?? item.uri}`,
+            uri: url,
+            title: item.title,
+            artist: (item as { creator?: string }).creator ?? 'YouTube',
+            durationMs: (item as { durationMs?: number }).durationMs ?? 0,
+          },
+        ],
+        0,
+        0
+      );
+      setBgNote('PLAYING AS MUSIC · BACKGROUND READY');
+      setTimeout(() => setBgNote(null), 2600);
+    } finally {
+      setBgBusy(false);
+    }
+  };
 
   // ENGINE 2: native FFmpeg player (NextLib renderers) behind the same API.
   const player = useMemo(
@@ -570,6 +613,12 @@ export default function TheaterScreen() {
               <Text style={styles.errorText}>{error}</Text>
             </View>
           ) : null}
+          {bgNote ? (
+            <View style={styles.noteTag} pointerEvents="none">
+              <Ionicons name="musical-notes" size={13} color={colors.cyan} />
+              <Text style={styles.noteText}>{bgNote}</Text>
+            </View>
+          ) : null}
         </View>
       </GestureDetector>
 
@@ -596,6 +645,13 @@ export default function TheaterScreen() {
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={() => void cycleAudioTrack()} hitSlop={10}>
               <Ionicons name="musical-notes-outline" size={18} color={colors.text} />
+            </Pressable>
+            <Pressable style={styles.hudBtn} onPress={() => void playAsMusic()} hitSlop={10}>
+              <Ionicons
+                name="headset-outline"
+                size={18}
+                color={bgNote ? colors.cyan : colors.text}
+              />
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={pickSpeed} hitSlop={10}>
               <Text style={styles.speedText}>{rate.toFixed(2)}×</Text>
@@ -745,6 +801,21 @@ const styles = StyleSheet.create({
   scrubText: { fontFamily: fonts.mono, fontSize: 18, color: colors.cyan, letterSpacing: 1 },
   errorTag: { position: 'absolute', top: 46, alignSelf: 'center', backgroundColor: colors.danger, paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.sm },
   errorText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: '#fff' },
+  noteTag: {
+    position: 'absolute',
+    top: 80,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(6, 7, 9, 0.92)',
+    borderWidth: 1,
+    borderColor: colors.cyan,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+  },
+  noteText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.cyan },
   hud: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'space-between' },
   hudInner: { flex: 1, justifyContent: 'space-between' },
   hudTop: {

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Modal, PanResponder, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,7 +22,41 @@ import { colors, fonts, radius } from '../theme';
  */
 export default function StageScreen() {
   const router = useRouter();
-  const { current, playing, positionMs, durationMs, shuffle, repeatMode, sleepRemainingMs } = usePlayer();
+  const {
+    current,
+    playing,
+    positionMs,
+    durationMs,
+    shuffle,
+    repeatMode,
+    sleepRemainingMs,
+    queue,
+    index,
+    abLoopA,
+    abLoopB,
+  } = usePlayer();
+  // A→B loop: A lives here until B is set — native only loops when BOTH ends
+  // exist, so a lone A must never reach setABLoop(a, 0).
+  const [abLocal, setAbLocal] = useState(0);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const abActive = abLoopA > 0 && abLoopB > 0;
+  const onPressAb = () => {
+    if (abActive) {
+      void btPlayer.clearABLoop();
+      setAbLocal(0);
+      return;
+    }
+    if (abLocal <= 0) {
+      setAbLocal(positionMs);
+      return;
+    }
+    if (positionMs > abLocal + 500) {
+      void btPlayer.setABLoop(abLocal, positionMs);
+      setAbLocal(0);
+    } else {
+      setAbLocal(0);
+    }
+  };
   const favorites = useSettings((s) => s.favorites);
   const toggleFavorite = useSettings((s) => s.toggleFavorite);
 
@@ -233,6 +267,12 @@ export default function StageScreen() {
           <Text style={styles.timeText}>{fmtT(durationMs)}</Text>
         </Animated.View>
 
+        {queue.length > 1 ? (
+          <Text style={styles.nextUp} numberOfLines={1}>
+            NEXT: {queue[(index + 1) % queue.length]?.title ?? '—'}
+          </Text>
+        ) : null}
+
         {/* circular transport — prev · big play · next */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
           <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.sideBtn}>
@@ -309,7 +349,93 @@ export default function StageScreen() {
               {sleepRemainingMs > 0 ? '30M' : 'SLEEP'}
             </Text>
           </Pressable>
+          <Pressable
+            style={[styles.pill, (abActive || abLocal > 0) && styles.pillOn]}
+            onPress={onPressAb}
+            onLongPress={() => {
+              void btPlayer.clearABLoop();
+              setAbLocal(0);
+            }}
+          >
+            <Text
+              style={[styles.pillText, (abActive || abLocal > 0) && { color: colors.accent }]}
+            >
+              {abActive ? 'A→B' : abLocal > 0 ? `A ${fmtT(abLocal)}` : 'A-B'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, queueOpen && styles.pillOn]}
+            onPress={() => setQueueOpen(true)}
+          >
+            <Ionicons
+              name="list-outline"
+              size={15}
+              color={queueOpen ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, queueOpen && { color: colors.accent }]}>QUEUE</Text>
+          </Pressable>
         </Animated.View>
+
+        {/* queue drawer — jump · remove · see what's next */}
+        {queueOpen ? (
+          <Modal visible animationType="slide" transparent onRequestClose={() => setQueueOpen(false)}>
+            <Pressable style={styles.queueBackdrop} onPress={() => setQueueOpen(false)}>
+              <Pressable style={styles.queueCard} onPress={() => {}}>
+                <View style={styles.queueHead}>
+                  <Text style={styles.queueHeading}>UP NEXT · {queue.length} TRACKS</Text>
+                  <Pressable hitSlop={8} onPress={() => setQueueOpen(false)}>
+                    <Ionicons name="close" size={22} color={colors.textDim} />
+                  </Pressable>
+                </View>
+                <ScrollView style={{ maxHeight: 440 }}>
+                  {queue.map((q, i) => (
+                    <View
+                      key={`${q.id}-${i}`}
+                      style={[styles.queueRow, i === index && styles.queueRowCurrent]}
+                    >
+                      <Pressable
+                        style={styles.queueMain}
+                        onPress={() => {
+                          void btPlayer.setQueue(queue, i, 0);
+                          setQueueOpen(false);
+                        }}
+                      >
+                        <Text
+                          style={[styles.queueIdx, i === index && { color: colors.accent }]}
+                        >
+                          {i + 1}
+                        </Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.queueTitleText} numberOfLines={1}>
+                            {q.title}
+                          </Text>
+                          <Text style={styles.queueSub} numberOfLines={1}>
+                            {q.artist}
+                          </Text>
+                        </View>
+                        {i === index ? (
+                          <Ionicons name="volume-medium" size={16} color={colors.accent} />
+                        ) : null}
+                      </Pressable>
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => {
+                          if (queue.length <= 1) return;
+                          void btPlayer.removeQueueItem(i);
+                          usePlayer
+                            .getState()
+                            .setQueue(queue.filter((_, j) => j !== i));
+                        }}
+                      >
+                        <Ionicons name="remove-circle-outline" size={20} color={colors.danger} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              </Pressable>
+            </Pressable>
+          </Modal>
+        ) : null}
       </SafeAreaView>
     </View>
   );
@@ -433,11 +559,56 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 12,
+    flexWrap: 'wrap',
+    rowGap: 10,
+    gap: 10,
     paddingHorizontal: 14,
     paddingBottom: 6,
   },
   pillOn: { borderColor: colors.accent, backgroundColor: 'rgba(255,107,0,0.12)' },
+  nextUp: {
+    fontFamily: fonts.monoRegular,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    color: colors.textFaint,
+    textAlign: 'center',
+    paddingBottom: 10,
+    paddingHorizontal: 30,
+  },
+  queueBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 7, 9, 0.88)',
+    justifyContent: 'center',
+    paddingHorizontal: 22,
+  },
+  queueCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
+  },
+  queueHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  queueHeading: { fontFamily: fonts.mono, fontSize: 11.5, letterSpacing: 1.6, color: colors.text },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.hairline,
+    paddingVertical: 4,
+  },
+  queueRowCurrent: { backgroundColor: 'rgba(255,107,0,0.08)', borderRadius: 8 },
+  queueMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
+  queueIdx: { fontFamily: fonts.mono, fontSize: 11, color: colors.textFaint, width: 22, textAlign: 'center' },
+  queueTitleText: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text },
+  queueSub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginTop: 2 },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
