@@ -69,6 +69,8 @@ class BTPlaybackService : MediaSessionService() {
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var player: ExoPlayer? = null
+  /** Mutable mirror of the app-owned queue; Media3 Player exposes no mutable mediaItems list. */
+  private var queueItems: MutableList<MediaItem> = mutableListOf()
   private var mediaSession: MediaSession? = null
 
   private var crossfadeMs: Int = 0
@@ -306,6 +308,7 @@ class BTPlaybackService : MediaSessionService() {
           .build()
       )
     }
+    queueItems = items.toMutableList()
     p.setMediaItems(items, startIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)), startPositionMs.toLong())
     p.prepare()
     fadeInActive = false
@@ -316,11 +319,12 @@ class BTPlaybackService : MediaSessionService() {
   /** Remove one queue entry while preserving the current track position. */
   fun removeQueueItem(index: Int) {
     val p = player ?: return
-    val items = p.mediaItems.toMutableList()
+    val items = queueItems.toMutableList()
     if (index < 0 || index >= items.size) return
     if (items.size == 1) {
       p.stop()
       p.clearMediaItems()
+      queueItems.clear()
       emitTrack()
       emitState()
       return
@@ -329,6 +333,7 @@ class BTPlaybackService : MediaSessionService() {
     val wasReady = p.playWhenReady
     val pos = p.currentPosition
     items.removeAt(index)
+    queueItems = items.toMutableList()
     val newIndex =
       if (index < currentIdx) currentIdx - 1 else currentIdx.coerceAtMost(items.size - 1)
     val resumeMs = if (index == currentIdx) 0L else pos
