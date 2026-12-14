@@ -3,7 +3,6 @@ package com.btplayer.core
 import android.Manifest
 import android.content.ComponentName
 import android.util.Log
-import com.facebook.react.ReactApplication
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslatorOptions
 import java.net.HttpURLConnection
@@ -985,27 +984,30 @@ class BtPlayerCoreModule : Module() {
    * Reload the JS bundle so a theme change re-captures every StyleSheet with
    * the new palette (styles are frozen at module load). The native playback
    * service and downloads keep running — audio survives the reload.
+   *
+   * Reflection: expo keeps react-android off this module's compile classpath,
+   * so we call Application.getReactHost().reload(reason) dynamically.
    */
   Function("reloadApp") {
-    val app = try {
-      context.applicationContext
-    } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "reloadApp: no react context", t)
-      return@Function
-    }
-    mainHandler.postDelayed({
-      try {
-        val host = (app as? ReactApplication)?.reactHost
-        if (host != null) {
-          Log.i("BtPlayerCore", "reloadApp: reloading JS for theme change")
-          host.reload("theme-change")
-        } else {
-          Log.w("BtPlayerCore", "reloadApp: application has no reactHost")
-        }
-      } catch (t: Throwable) {
-        Log.w("BtPlayerCore", "reloadApp failed", t)
+    try {
+      val app = context.applicationContext
+      val host = app.javaClass.getMethod("getReactHost").invoke(app)
+      if (host == null) {
+        Log.w("BtPlayerCore", "reloadApp: application has no reactHost")
+      } else {
+        mainHandler.postDelayed({
+          try {
+            Log.i("BtPlayerCore", "reloadApp: reloading JS for theme change")
+            host.javaClass.getMethod("reload", String::class.java)
+              .invoke(host, "theme-change")
+          } catch (t: Throwable) {
+            Log.w("BtPlayerCore", "reloadApp: reload failed", t)
+          }
+        }, 350L)
       }
-    }, 350L)
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "reloadApp failed", t)
+    }
   }
 
   // endregion
