@@ -60,7 +60,7 @@ export default function StageScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lyricsOpen, trackKey]);
 
-  const lyricIdx = lyrics ? activeLineIndex(lyrics.lines, positionMs) : -1;
+  const lyricIdx = lyrics?.synced ? activeLineIndex(lyrics.lines, positionMs) : -1;
 
   useEffect(() => {
     if (!lyricsOpen || lyricIdx < 0) return;
@@ -166,6 +166,7 @@ export default function StageScreen() {
                     <Pressable
                       key={`${ln.timeMs}-${i}`}
                       style={styles.lyricsLine}
+                      disabled={!lyrics.synced}
                       onPress={() => btPlayer.seekTo(ln.timeMs)}
                     >
                       <Text style={[styles.lyricsText, active && styles.lyricsTextActive]} numberOfLines={2}>
@@ -178,7 +179,9 @@ export default function StageScreen() {
               </ScrollView>
             )}
             <Text style={styles.lyricsSource}>
-              {lyrics ? `${lyrics.source.toUpperCase()} · TAP LINE TO SEEK` : 'LRCLIB · OFFLINE CACHE'}
+              {lyrics
+                ? `${lyrics.source.toUpperCase()} · ${lyrics.synced ? 'SYNCED · TAP LINE TO SEEK' : 'PLAIN TEXT · NOT SYNCED'}`
+                : 'LRCLIB · OFFLINE CACHE'}
             </Text>
           </Animated.View>
         ) : (

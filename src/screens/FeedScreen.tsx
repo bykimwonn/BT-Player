@@ -9,11 +9,9 @@ import { TOPICS, useFeed, type FeedItem } from '../stores/feedStore';
 import { useSettings } from '../stores/settingsStore';
 import { resolveFeed, fetchTopic } from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
-import { enterGhostMode } from '../hooks/useEngine';
-import { setPipOwner, getPipOwner } from '../hooks/useEngine';
+import { enterGhostMode, getPipOwner, setPipOwner } from '../hooks/useEngine';
 import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 import { useLiveCaptions, prepareTranslation, type Caption } from '../services/translate';
-import { useIsFocused } from '@react-navigation/native';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -51,6 +49,7 @@ export function FeedScreen() {
   const ytConnected = useSettings((s) => s.youtubeConnected);
   const ttConnected = useSettings((s) => s.tiktokConnected);
   const feedWebSource = useSettings((s) => s.feedWebSource);
+  const streamResolverUrl = useSettings((s) => s.streamResolverUrl);
   const setSetting = useSettings((s) => s.set);
   const { height } = useWindowDimensions();
   const pageRef = useRef<PagerView>(null);
@@ -73,11 +72,19 @@ export function FeedScreen() {
     setTimeout(() => setToast((t) => (t === msg ? null : t)), 2200);
   };
 
-  // Kick the pool + start online resolution once.
+  // Resolve once per selected topic / URL. Keep feed loading owned by this
+  // screen so the home route cannot race a second request against it. Debounce
+  // URL edits in Settings; the final saved URL immediately refreshes BT Feed.
   useEffect(() => {
-    void resolveFeed(topic);
+    setPage(0);
+    pageRef.current?.setPageWithoutAnimation(0);
+    const timer = setTimeout(() => void resolveFeed(topic), 350);
+    return () => clearTimeout(timer);
+  }, [topic, streamResolverUrl]);
+
+  // Offline-pool maintenance is independent of the online feed resolver.
+  useEffect(() => {
     void btPlayer.poolKickRefill().catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Pool status pill — refreshes every 5s while the feed is mounted.
@@ -180,8 +187,11 @@ export function FeedScreen() {
   };
   // ENGINE 4 Mode B: live voice translate overlay on vertical reels.
   const translateOn = useSettings((st) => st.translateEnabled);
-  const feedFocused = useIsFocused();
-  const liveCaption = useLiveCaptions(translateOn && feedFocused, '');
+  // FeedScreen is a nested workspace (not a navigator screen). Calling
+  // useIsFocused here can throw when this component is rendered outside a
+  // NavigationContainer, taking down the whole app. Its lifetime already tracks
+  // the selected workspace, so translation follows the explicit user toggle.
+  const liveCaption = useLiveCaptions(translateOn, '');
 
   const prebufferUris = useMemo(() => {
     if (source !== 'ONLINE' || !resolverOk) return [];

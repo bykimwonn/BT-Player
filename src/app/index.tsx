@@ -12,8 +12,6 @@ import { ShareActionsSheet } from '../screens/ShareActionsSheet';
 import { onSharedText, consumeSharedText, type SharedPayload } from '../services/shareReceiver';
 import { scanLibrary } from '../services/mediaScanner';
 import { useSettings } from '../stores/settingsStore';
-import { useFeed } from '../stores/feedStore';
-import { resolveFeed } from '../services/streamResolver';
 import { colors, fonts } from '../theme';
 
 /** Home: top segmented switcher + Settings gear + Vault, three workspaces, mini-player. */
@@ -22,7 +20,6 @@ export default function HomeScreen() {
   const [workspace, setWorkspace] = useState<Workspace>('MUSIC');
   const [share, setShare] = useState<SharedPayload | null>(null);
   const autoScan = useSettings((s) => s.autoScanOnLaunch);
-  const feedTopic = useFeed((s) => s.topic);
 
   useEffect(() => {
     const off = onSharedText((payload) => setShare(payload));
@@ -33,10 +30,6 @@ export default function HomeScreen() {
     if (autoScan) void scanLibrary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (workspace === 'FEED') void resolveFeed(feedTopic);
-  }, [workspace, feedTopic]);
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>

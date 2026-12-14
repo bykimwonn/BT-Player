@@ -30,7 +30,9 @@ export function SegmentedSwitcher({ value, onChange }: Props) {
       <View style={styles.track}>
         {SEGMENTS.map((seg) => (
           <Pressable key={seg} style={styles.seg} onPress={() => onChange(seg)} hitSlop={6}>
-            <Text style={[styles.label, value === seg && styles.labelActive]}>{seg}</Text>
+            <Text style={[styles.label, value === seg && styles.labelActive]}>
+              {seg === 'FEED' ? 'BT FEED' : seg}
+            </Text>
           </Pressable>
         ))}
         <Animated.View style={[styles.indicator, indicatorStyle]} pointerEvents="none" />

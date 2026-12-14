@@ -15,6 +15,7 @@ type SubSearchItem = {
     hearing_impaired?: boolean;
     release?: string;
     ratings?: number;
+    moviehash_match?: boolean;
     files?: { file_id?: number; file_name?: string }[];
   };
 };
@@ -52,31 +53,37 @@ export async function fetchEnglishSubs(opts: {
 
   try {
     const params = new URLSearchParams({
-      query: title,
+      query: title.toLowerCase(),
       languages: 'en',
       order_by: 'download_count',
       order_direction: 'desc',
     });
     if (year) params.set('year', year);
-    const searchRes = await fetch(`${API}/subtitles?${params.toString()}`, {
-      headers: { 'Api-Key': key, 'User-Agent': 'BT Player v1' },
+    if (/^[a-f0-9]{16}$/i.test(hash)) params.set('moviehash', hash.toLowerCase());
+    const canonicalParams = new URLSearchParams([...params.entries()].sort(([a], [b]) => a.localeCompare(b)));
+    const searchRes = await fetch(`${API}/subtitles?${canonicalParams.toString()}`, {
+      headers: { Accept: 'application/json', 'Api-Key': key, 'User-Agent': 'BT Player v1.0.0' },
     });
     if (!searchRes.ok) return null;
     const payload = (await searchRes.json()) as { data?: SubSearchItem[] };
     const list = payload.data ?? [];
     const en = list.filter((i) => i.attributes?.language === 'en' && i.attributes?.files?.length);
     if (en.length === 0) return null;
-    en.sort((a, b) => (b.attributes?.ratings ?? 0) - (a.attributes?.ratings ?? 0));
+    en.sort((a, b) =>
+      Number(!!b.attributes?.moviehash_match) - Number(!!a.attributes?.moviehash_match) ||
+      (b.attributes?.ratings ?? 0) - (a.attributes?.ratings ?? 0)
+    );
     const fileId = en[0].attributes?.files?.[0]?.file_id;
     if (!fileId) return null;
 
     // The new API returns a short-lived direct link for the file.
-    const dlRes = await fetch(`${API}/file`, {
+    const dlRes = await fetch(`${API}/download`, {
       method: 'POST',
       headers: {
+        Accept: 'application/json',
         'Api-Key': key,
         'Content-Type': 'application/json',
-        'User-Agent': 'BT Player v1',
+        'User-Agent': 'BT Player v1.0.0',
       },
       body: JSON.stringify({ file_id: fileId }),
     });

@@ -218,7 +218,7 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
-          <Row label="AudD API token" hint="1-tap IDENTIFY SONG (empty = anonymous trial)">
+          <Row label="AudD API token" hint="Optional — no-key anonymous mode is limited to 10 recognitions/day">
             <View />
           </Row>
           <TextInput
@@ -230,7 +230,7 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
           />
-          <Row label="OpenSubtitles Api-Key" hint="Auto English .srt for movies >10 min">
+          <Row label="OpenSubtitles app key" hint="Needed for automatic online lookup; local/embedded/manual SRT works without it">
             <View />
           </Row>
           <TextInput

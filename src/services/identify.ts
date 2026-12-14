@@ -35,6 +35,9 @@ type AudDResponse = {
 
 /** Capture ~6 s of ambient audio and recognize it. Throws user-facing text. */
 export async function identifySong(): Promise<IdentifyResult> {
+  const permission = await btPlayer.requestRecordAudioPermission();
+  if (permission?.granted !== true) throw new Error('MIC PERMISSION NEEDED');
+
   const path = await btPlayer.identifyCaptureMic(6);
   if (path === 'denied') throw new Error('MIC PERMISSION NEEDED');
   if (!path) throw new Error('CAPTURE FAILED — TRY AGAIN');
@@ -45,6 +48,8 @@ export async function identifySong(): Promise<IdentifyResult> {
     name: 'bt_identify.wav',
     type: 'audio/wav',
   } as never);
+  form.append('method', 'recognize');
+  form.append('return', 'apple_music,spotify');
   const token = useSettings.getState().auddToken.trim();
   if (token) form.append('api_token', token);
 

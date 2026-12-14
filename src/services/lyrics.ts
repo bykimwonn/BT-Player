@@ -39,7 +39,12 @@ export function parseLrc(text: string): LrcLine[] {
   return out;
 }
 
-export type LyricsPayload = { lines: LrcLine[]; source: 'local' | 'cache' | 'lrclib' };
+export type LyricsPayload = {
+  lines: LrcLine[];
+  source: 'local' | 'cache' | 'lrclib';
+  /** Plain lyric text is shown without pretending its lines are time-synced. */
+  synced: boolean;
+};
 
 function siblingCandidates(uri: string): string[] {
   if (!uri) return [];
@@ -67,43 +72,83 @@ async function fromSibling(uri: string): Promise<LrcLine[] | null> {
   return null;
 }
 
-type LrclibGet = {
+type LrclibItem = {
+  trackName?: string;
+  artistName?: string;
   syncedLyrics?: string | null;
   plainLyrics?: string | null;
 };
+type LrclibLyrics = { text: string; synced: boolean };
+
+function normalizeName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function lyricCandidate(item: LrclibItem): LrclibLyrics | null {
+  if (item.syncedLyrics?.trim()) return { text: item.syncedLyrics, synced: true };
+  if (item.plainLyrics?.trim()) return { text: item.plainLyrics, synced: false };
+  return null;
+}
 
 async function lrclibGet(
   title: string,
   artist: string,
   durationSec: number
-): Promise<string | null> {
+): Promise<LrclibLyrics | null> {
   const clean = (s: string) => s.replace(/[([{].*?[)\]}]/g, '').replace(/["'`]/g, '').trim();
   const t = clean(title);
   const a = clean(artist);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 9000);
   try {
     const params = new URLSearchParams({ track_name: t, artist_name: a });
     if (durationSec > 0) params.set('duration', String(Math.round(durationSec)));
-    const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`);
+    const res = await fetch(`https://lrclib.net/api/get?${params.toString()}`, {
+      signal: controller.signal,
+    });
     if (res.ok) {
-      const data = (await res.json()) as LrclibGet;
-      if (data.syncedLyrics) return data.syncedLyrics;
+      const result = lyricCandidate((await res.json()) as LrclibItem);
+      if (result) return result;
     }
   } catch {
     /* search fallback below */
+  } finally {
+    clearTimeout(timeout);
   }
+
+  const searchController = new AbortController();
+  const searchTimeout = setTimeout(() => searchController.abort(), 9000);
   try {
     const res = await fetch(
-      `https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`.trim())}`
+      `https://lrclib.net/api/search?q=${encodeURIComponent(`${t} ${a}`.trim())}`,
+      { signal: searchController.signal }
     );
-    if (res.ok) {
-      const list = (await res.json()) as LrclibGet[];
-      const withSync = list.find((r) => r.syncedLyrics);
-      if (withSync?.syncedLyrics) return withSync.syncedLyrics;
-    }
+    if (!res.ok) return null;
+    const list = (await res.json()) as LrclibItem[];
+    const candidates = list
+      .map((item) => ({ item, lyrics: lyricCandidate(item) }))
+      .filter((entry): entry is { item: LrclibItem; lyrics: LrclibLyrics } => entry.lyrics !== null);
+    candidates.sort((left, right) => {
+      const score = (entry: (typeof candidates)[number]) =>
+        (normalizeName(entry.item.trackName ?? '') === normalizeName(t) ? 4 : 0) +
+        (normalizeName(entry.item.artistName ?? '') === normalizeName(a) ? 2 : 0) +
+        (entry.lyrics.synced ? 1 : 0);
+      return score(right) - score(left);
+    });
+    return candidates[0]?.lyrics ?? null;
   } catch {
-    /* offline */
+    return null;
+  } finally {
+    clearTimeout(searchTimeout);
   }
-  return null;
+}
+
+function plainLyricLines(text: string): LrcLine[] {
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line, index) => ({ timeMs: index, text: line }));
 }
 
 /**
@@ -121,12 +166,17 @@ export async function getLyrics(opts: {
   const key = opts.id || `${opts.title}|${opts.artist}`;
   if (!key) return null;
 
-  // 0) MMKV cache
+  // 0) MMKV cache. Synced LRC wins; plain text is a useful no-key fallback.
   try {
     const cached = mmkv.getString(key);
     if (cached) {
       const lines = parseLrc(cached);
-      if (lines.length > 0) return { lines, source: 'cache' };
+      if (lines.length > 0) return { lines, source: 'cache', synced: true };
+    }
+    const plain = mmkv.getString(`plain:${key}`);
+    if (plain) {
+      const lines = plainLyricLines(plain);
+      if (lines.length > 0) return { lines, source: 'cache', synced: false };
     }
   } catch {
     /* continue */
@@ -139,7 +189,7 @@ export async function getLyrics(opts: {
       const lines = parseLrc(disk);
       if (lines.length > 0) {
         mmkv.set(key, disk);
-        return { lines, source: 'cache' };
+        return { lines, source: 'cache', synced: true };
       }
     }
   } catch {
@@ -148,33 +198,31 @@ export async function getLyrics(opts: {
 
   // 2) sibling .lrc next to the audio file (file:// URIs)
   const local = await fromSibling(opts.uri);
-  if (local) {
-    try {
-      mmkv.set(key, '');
-    } catch {
-      /* noop */
-    }
-    return { lines: local, source: 'local' };
-  }
+  if (local) return { lines: local, source: 'local', synced: true };
 
-  // 3) LRCLIB
-  const text = await lrclibGet(opts.title, opts.artist, opts.durationMs / 1000);
-  if (!text) return null;
-  const lines = parseLrc(text);
+  // 3) LRCLIB works without an app token. Prefer time-synced LRC, but keep
+  // plain text as a useful fallback instead of returning an empty result.
+  const lyrics = await lrclibGet(opts.title, opts.artist, opts.durationMs / 1000);
+  if (!lyrics) return null;
+  const lines = lyrics.synced ? parseLrc(lyrics.text) : plainLyricLines(lyrics.text);
   if (lines.length === 0) return null;
 
   try {
-    mmkv.set(key, text);
-    void btPlayer.saveAppFile(`${key}.lrc`, text).catch(() => {});
-    if (opts.uri && !opts.uri.startsWith('http')) {
-      const base = (opts.title || key).replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
-      void btPlayer.saveSidecarFile(opts.uri, `${base}.lrc`, text).catch(() => {});
+    if (lyrics.synced) {
+      mmkv.set(key, lyrics.text);
+      void btPlayer.saveAppFile(`${key}.lrc`, lyrics.text).catch(() => {});
+      if (opts.uri && !opts.uri.startsWith('http')) {
+        const base = (opts.title || key).replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+        void btPlayer.saveSidecarFile(opts.uri, `${base}.lrc`, lyrics.text).catch(() => {});
+      }
+    } else {
+      mmkv.set(`plain:${key}`, lyrics.text);
     }
   } catch {
     /* cache best-effort */
   }
 
-  return { lines, source: 'lrclib' };
+  return { lines, source: 'lrclib', synced: lyrics.synced };
 }
 
 /** Index of the line that should glow at `positionMs` (-1 before first). */
