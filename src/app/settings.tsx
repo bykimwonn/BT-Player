@@ -439,6 +439,17 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
+          <Row label="Stage visualizer" hint={`${s.vizMode.toUpperCase()} · FULL / DISC / TERRAIN / RIBBON`}>
+            <Pressable
+              style={styles.fixBtn}
+              onPress={() => {
+                const order = (['full', 'disc', 'terrain', 'ribbon'] as const);
+                s.set('vizMode', order[(order.indexOf(s.vizMode) + 1) % order.length]);
+              }}
+            >
+              <Text style={styles.fixText}>CYCLE</Text>
+            </Pressable>
+          </Row>
           <Row label="Vault biometric lock">
             <Switch
               value={s.vaultAuthEnabled}

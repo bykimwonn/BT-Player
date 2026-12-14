@@ -613,49 +613,52 @@ class BtPlayerCoreModule : Module() {
   }
 
   // ── ENGINE 2: universal FFmpeg video engine ──
+  // runOnQueue(Queues.MAIN): the ExoPlayer was built on main — calling it from
+  // expo's AsyncFunctionQueue trips media3's verifyApplicationThread (the
+  // crash-3.log "wrong thread" IllegalStateException).
   AsyncFunction("videoOpen") { uri: String, autoplay: Boolean ->
     VideoEngine.open(context, uri, autoplay)
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoPlay") {
     VideoEngine.play()
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoPause") {
     VideoEngine.pause()
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoSeek") { ms: Double ->
     VideoEngine.seek(ms.toLong())
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoStop") {
     VideoEngine.stop()
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoRelease") {
     VideoEngine.release()
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoSetRate") { rate: Double ->
     VideoEngine.setRate(rate.toFloat())
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
-  AsyncFunction("videoState") { VideoEngine.stateJson() }
+  AsyncFunction("videoState") { VideoEngine.stateJson() }.runOnQueue(Queues.MAIN)
 
-  AsyncFunction("videoTracks") { VideoEngine.tracksJson() }
+  AsyncFunction("videoTracks") { VideoEngine.tracksJson() }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoSelectAudio") { g: Double, t: Double ->
     VideoEngine.selectAudioTrack(g.toInt(), t.toInt())
     "ok"
-  }
+  }.runOnQueue(Queues.MAIN)
 
   // ── ENGINE 1: play telemetry + daily auto-favorites ──
   AsyncFunction("trackRecord") { trackId: String, positionMs: Double, durationMs: Double ->

@@ -8,6 +8,8 @@ package com.btplayer.core
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -27,6 +29,7 @@ object VideoEngine {
   var listener: ((Map<String, Any?>) -> Unit)? = null
   private var player: ExoPlayer? = null
   internal var boundView: WeakReference<BtVideoView>? = null
+  private val mainHandler = Handler(Looper.getMainLooper())
 
   fun ensure(context: Context): ExoPlayer {
     player?.let { return it }
@@ -58,6 +61,13 @@ object VideoEngine {
 
   fun emitState() {
     val p = player ?: return
+    // media3 requires main-thread reads (verifyApplicationThread). Listener
+    // events can flush on expo's AsyncFunctionQueue — crash-3.log showed
+    // getCurrentPosition throwing there. Hop to main before touching the player.
+    if (Looper.myLooper() != Looper.getMainLooper()) {
+      mainHandler.post { emitState() }
+      return
+    }
     listener?.invoke(
       mapOf(
         "type" to "state",

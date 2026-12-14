@@ -25,11 +25,6 @@ import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from 
 import { PlaylistArranger } from '../components/PlaylistArranger';
 import { useIdentify, IdentifyRadar } from '../components/IdentifyFab';
 
-type Props = {
-  onOpenStage: () => void;
-  onOpenDsp: () => void;
-};
-
 type Mode = 'ALL' | 'FAVORITES' | 'FOLDERS' | 'YTM' | 'PLAYLISTS';
 const MODES: { label: string; id: Mode }[] = [
   { label: 'ALL', id: 'ALL' },
@@ -40,10 +35,8 @@ const MODES: { label: string; id: Mode }[] = [
 ];
 
 /** MUSIC workspace — search, filter chips, A–Z rail, Smart Gatekeeper scan. */
-export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
-  const { tracks, scanState, excludedCount, scanError } = useLibrary();
-  const minDuration = useSettings((s) => s.minDurationSec);
-  const excludeWhatsApp = useSettings((s) => s.excludeWhatsApp);
+export function MusicScreen() {
+  const { tracks, scanState, scanError } = useLibrary();
   const favorites = useSettings((s) => s.favorites);
   const toggleFavorite = useSettings((s) => s.toggleFavorite);
   const current = usePlayer((s) => s.current);
@@ -187,21 +180,6 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.toolbar}>
-        <Pressable style={styles.stageBtn} onPress={onOpenStage}>
-          <Ionicons name="disc-outline" size={15} color={colors.bg} />
-          <Text style={styles.stageBtnText}>STAGE</Text>
-        </Pressable>
-        <Pressable style={styles.dspBtn} onPress={onOpenDsp}>
-          <Ionicons name="options-outline" size={15} color={colors.cyan} />
-          <Text style={styles.dspBtnText}>PRO DSP</Text>
-        </Pressable>
-        <Pressable style={styles.scanBtn} onPress={() => void scanLibrary()}>
-          <Ionicons name="scan-outline" size={15} color={colors.text} />
-          <Text style={styles.scanBtnText}>{scanState === 'scanning' ? 'SCANNING…' : 'SCAN'}</Text>
-        </Pressable>
-      </View>
-
       {/* §3 search pill — filters title / artist / filename as you type */}
       <View style={styles.searchPill}>
         <Ionicons name="search" size={15} color={colors.textFaint} />
@@ -241,27 +219,14 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
           );
         })}
         <View style={styles.chipDivider} />
-        <View style={styles.chip}>
-          <Text style={styles.chipText}>GATE ≥ {minDuration}s</Text>
-        </View>
-        {excludeWhatsApp ? (
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>WA EXCLUDED</Text>
-          </View>
-        ) : null}
-        <View style={styles.chip}>
-          <Text style={styles.chipText}>{tracks.length} TRACKS</Text>
-        </View>
-        {excludedCount > 0 ? (
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>{excludedCount} FILTERED</Text>
-          </View>
-        ) : null}
         {scanState === 'error' ? (
           <View style={[styles.chip, styles.chipError]}>
             <Text style={styles.chipTextError}>{(scanError ?? 'ERROR').toUpperCase()}</Text>
           </View>
         ) : null}
+        <Pressable style={styles.chip} onPress={() => void scanLibrary()}>
+          <Text style={styles.chipText}>{scanState === 'scanning' ? 'SCANNING…' : '↻ SCAN'}</Text>
+        </Pressable>
       </ScrollView>
 
       {/* §3 folder sub-chips */}
@@ -593,42 +558,6 @@ function YtmImportSheet(props: {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
-  toolbar: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 8 },
-  stageBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.accent,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-  },
-  stageBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.5, color: colors.bg },
-  dspBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.cyanSoft,
-    borderWidth: 1,
-    borderColor: colors.cyan,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-  },
-  dspBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.5, color: colors.cyan },
-  scanBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    marginLeft: 'auto',
-  },
-  scanBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.2, color: colors.text },
 
   searchPill: {
     flexDirection: 'row',

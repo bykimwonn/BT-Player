@@ -4,9 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StageVisualizer } from '../visualizer/StageVisualizer';
-import { WaveformScrubber } from '../components/WaveformScrubber';
 import { usePlayer } from '../stores/playerStore';
 import { getLyrics, activeLineIndex, type LyricsPayload } from '../services/lyrics';
 import { useSettings } from '../stores/settingsStore';
@@ -15,15 +14,15 @@ import { ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 /**
- * STAGE MODE — portrait, per the chosen redesign:
+ * STAGE MODE — exactly the chosen redesign (portrait):
  * translucent top bar · STAGE MODE display · FFT bars + ribbon over a floor
- * glow · circular transport · pill row (EQ / VOLUME / SLEEP / SHARE).
- * Keeps lyrics, viz-mode cycling, waveform A-B scrubbing and sleep timer.
+ * glow · circular transport · EQ + SHARE pills.
+ * Lyrics live behind the top-right button; viz mode / sleep / volume moved to
+ * Settings so the stage stays clean.
  */
 export default function StageScreen() {
   const router = useRouter();
-  const { current, playing, positionMs, durationMs, shuffle, repeatMode, sleepRemainingMs, abLoopA, abLoopB } =
-    usePlayer();
+  const { current, playing, positionMs, durationMs } = usePlayer();
   // ENGINE 3: LYRICS karaoke panel (LRCLIB / sibling .lrc / offline cache)
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -68,24 +67,12 @@ export default function StageScreen() {
     lyricsScrollRef.current?.scrollTo({ y, animated: true });
   }, [lyricIdx, lyricsOpen]);
   const preset = useSettings((s) => s.activePreset);
-  const volume = useSettings((s) => s.volumePercent);
-  const setSetting = useSettings((s) => s.set);
-  const vizMode = useSettings((s) => s.vizMode);
-  const [sleepMenu, setSleepMenu] = useState(false);
-  const [volumeOpen, setVolumeOpen] = useState(false);
-  const volTrackW = useRef(1);
 
   useEffect(() => {
     void ensureVisualizer();
   }, []);
 
   const musungo = preset === 'musungo';
-
-  const applyVolume = (fraction: number) => {
-    const v = Math.round(Math.max(0, Math.min(1, fraction)) * 150);
-    setSetting('volumePercent', v);
-    btPlayer.setVolume(v);
-  };
 
   const shareTrack = () => {
     const msg = `${current?.title ?? 'BT Player'}${current?.artist ? ` — ${current.artist}` : ''}`;
@@ -98,7 +85,7 @@ export default function StageScreen() {
       <StageVisualizer active />
 
       <SafeAreaView style={styles.ui} edges={['top', 'bottom', 'left', 'right']}>
-        {/* translucent top bar — back · centered title/artist · lyrics/viz */}
+        {/* translucent top bar — back · centered title/artist · lyrics */}
         <Animated.View entering={FadeIn.duration(300)} style={styles.topBar}>
           <Pressable style={styles.iconBtn} onPress={() => router.back()} hitSlop={10}>
             <Ionicons name="chevron-back" size={22} color={colors.text} />
@@ -118,17 +105,6 @@ export default function StageScreen() {
             hitSlop={10}
           >
             <Ionicons name="text" size={18} color={lyricsOpen ? colors.accent : colors.textDim} />
-          </Pressable>
-          <Pressable
-            style={[styles.iconBtn, vizMode !== 'full' && styles.iconBtnOn]}
-            hitSlop={10}
-            onPress={() => {
-              const order = (['full', 'disc', 'terrain', 'ribbon'] as const);
-              const next = order[(order.indexOf(vizMode) + 1) % order.length];
-              setSetting('vizMode', next);
-            }}
-          >
-            <Ionicons name="color-filter-outline" size={18} color={vizMode !== 'full' ? colors.accent : colors.textDim} />
           </Pressable>
         </Animated.View>
 
@@ -188,40 +164,6 @@ export default function StageScreen() {
         {/* floor glow strip — implies the mock's wet-floor reflection */}
         {!lyricsOpen ? <View style={styles.floorGlow} pointerEvents="none" /> : null}
 
-        {/* scrub row — shuffle · waveform · repeat */}
-        <Animated.View entering={FadeIn.duration(320)} style={styles.scrubRow}>
-          <Pressable
-            hitSlop={8}
-            onPress={() => btPlayer.setShuffle(!shuffle)}
-            style={[styles.scrubSideBtn, shuffle && styles.scrubSideBtnOn]}
-          >
-            <Ionicons name="shuffle" size={16} color={shuffle ? colors.accent : colors.textDim} />
-          </Pressable>
-          <View style={styles.scrubCenter}>
-            <WaveformScrubber
-              uri={current?.uri ?? null}
-              positionMs={positionMs}
-              durationMs={durationMs}
-              abLoopA={abLoopA}
-              abLoopB={abLoopB}
-              onSeek={(ms) => btPlayer.seekTo(ms)}
-              onSetAB={(a, b) => {
-                if (a < 0) btPlayer.clearABLoop();
-                else if (b != null) btPlayer.setABLoop(a, b);
-                else btPlayer.setABLoop(a, a + 1000);
-              }}
-            />
-          </View>
-          <Pressable
-            hitSlop={8}
-            onPress={() => btPlayer.setRepeatMode((repeatMode + 1) % 3)}
-            style={[styles.scrubSideBtn, repeatMode > 0 && styles.scrubSideBtnOn]}
-          >
-            <Ionicons name="repeat" size={16} color={repeatMode > 0 ? colors.accent : colors.textDim} />
-            {repeatMode === 2 ? <Text style={styles.repeatOne}>1</Text> : null}
-          </Pressable>
-        </Animated.View>
-
         {/* circular transport — prev · big play · next */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
           <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.sideBtn}>
@@ -235,72 +177,12 @@ export default function StageScreen() {
           </Pressable>
         </Animated.View>
 
-        {/* volume slider (toggled by the VOLUME pill) */}
-        {volumeOpen ? (
-          <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} style={styles.volRow}>
-            <Ionicons name="volume-low" size={15} color={colors.textDim} />
-            <Pressable
-              style={styles.volTrack}
-              onLayout={(e) => {
-                volTrackW.current = e.nativeEvent.layout.width || 1;
-              }}
-              onPress={(e) => applyVolume(e.nativeEvent.locationX / volTrackW.current)}
-            >
-              <View style={[styles.volFill, { width: `${Math.min(100, (volume / 150) * 100)}%` }]} />
-            </Pressable>
-            <Text style={styles.volVal}>{volume}%</Text>
-          </Animated.View>
-        ) : null}
-
-        {/* pill row — EQ · VOLUME · SLEEP · SHARE */}
+        {/* pills — EQ · SHARE (per the chosen mock) */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.pillsRow}>
           <Pressable style={styles.pill} onPress={() => router.push('/dsp')}>
             <Ionicons name="options-outline" size={15} color={colors.text} />
             <Text style={styles.pillText}>EQ</Text>
           </Pressable>
-          <Pressable
-            style={[styles.pill, volumeOpen && styles.pillOn]}
-            onPress={() => setVolumeOpen((v) => !v)}
-          >
-            <Ionicons name="volume-high-outline" size={15} color={volumeOpen ? colors.accent : colors.text} />
-            <Text style={[styles.pillText, volumeOpen && styles.pillTextOn]}>VOLUME</Text>
-          </Pressable>
-          <View style={styles.sleepBox}>
-            <Pressable
-              style={[styles.pill, (sleepMenu || sleepRemainingMs >= 0) && styles.pillOn]}
-              onPress={() => setSleepMenu((m) => !m)}
-            >
-              <Ionicons name="moon-outline" size={15} color={sleepRemainingMs >= 0 ? colors.accent : colors.text} />
-              <Text style={[styles.pillText, sleepRemainingMs >= 0 && styles.pillTextOn]}>
-                {sleepRemainingMs >= 0 ? fmtHms(sleepRemainingMs) : 'SLEEP'}
-              </Text>
-            </Pressable>
-            {sleepMenu ? (
-              <View style={styles.sleepMenu}>
-                {[15, 30, 60].map((m) => (
-                  <Pressable
-                    key={m}
-                    style={styles.sleepItem}
-                    onPress={() => {
-                      btPlayer.setSleepTimer(m * 60);
-                      setSleepMenu(false);
-                    }}
-                  >
-                    <Text style={styles.sleepItemText}>{m}m</Text>
-                  </Pressable>
-                ))}
-                <Pressable
-                  style={styles.sleepItem}
-                  onPress={() => {
-                    btPlayer.clearSleepTimer();
-                    setSleepMenu(false);
-                  }}
-                >
-                  <Text style={[styles.sleepItemText, { color: colors.danger }]}>OFF</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
           <Pressable style={styles.pill} onPress={shareTrack}>
             <Ionicons name="share-outline" size={15} color={colors.text} />
             <Text style={styles.pillText}>SHARE</Text>
@@ -309,13 +191,6 @@ export default function StageScreen() {
       </SafeAreaView>
     </View>
   );
-}
-
-function fmtHms(ms: number): string {
-  const total = Math.ceil(ms / 1000);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
 const styles = StyleSheet.create({
@@ -376,18 +251,6 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 107, 0, 0.10)',
   },
 
-  /* ── scrub row ── */
-  scrubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14 },
-  scrubCenter: { flex: 1 },
-  scrubSideBtn: { padding: 9, alignItems: 'center', justifyContent: 'center' },
-  scrubSideBtnOn: {
-    backgroundColor: colors.accentSoft,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  repeatOne: { fontFamily: fonts.mono, fontSize: 8, color: colors.accent, marginTop: -3 },
-
   /* ── transport ── */
   transport: {
     flexDirection: 'row',
@@ -420,29 +283,12 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
 
-  /* ── volume ── */
-  volRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginHorizontal: 26,
-    backgroundColor: colors.glass,
-    borderWidth: 1,
-    borderColor: colors.glassBorder,
-    borderRadius: radius.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  volTrack: { flex: 1, height: 6, borderRadius: 3, backgroundColor: colors.surfaceRaised, overflow: 'hidden' },
-  volFill: { height: 6, borderRadius: 3, backgroundColor: colors.accent },
-  volVal: { fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: 1, color: colors.textDim, width: 42, textAlign: 'right' },
-
   /* ── pills ── */
   pillsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 12,
     paddingHorizontal: 14,
     paddingBottom: 6,
   },
@@ -450,30 +296,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 15,
-    paddingVertical: 11,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(18, 20, 26, 0.92)',
     borderWidth: 1,
     borderColor: colors.hairline,
   },
-  pillOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-  pillText: { fontFamily: fonts.bodyMedium, fontSize: 12, letterSpacing: 1.2, color: colors.text },
-  pillTextOn: { color: colors.accent },
-  sleepBox: { position: 'relative' },
-  sleepMenu: {
-    position: 'absolute',
-    bottom: '110%',
-    left: 0,
-    backgroundColor: colors.surfaceRaised,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    overflow: 'hidden',
-    zIndex: 30,
-  },
-  sleepItem: { paddingHorizontal: 18, paddingVertical: 9 },
-  sleepItemText: { fontFamily: fonts.mono, fontSize: 11, color: colors.text },
+  pillText: { fontFamily: fonts.bodyMedium, fontSize: 13, letterSpacing: 1.4, color: colors.text },
 
   /* ── lyrics ── */
   lyricsPanel: {

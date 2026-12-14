@@ -61,7 +61,7 @@ export default function HomeScreen() {
       </View>
 
       <View style={styles.content}>
-        {workspace === 'MUSIC' ? <MusicScreen onOpenStage={() => router.push('/stage')} onOpenDsp={() => router.push('/dsp')} /> : null}
+        {workspace === 'MUSIC' ? <MusicScreen /> : null}
         {workspace === 'VIDEO' ? <VideoScreen /> : null}
         {workspace === 'FEED' ? <FeedScreen /> : null}
       </View>
