@@ -13,7 +13,7 @@ import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 import { useLiveCaptions, prepareTranslation, type Caption } from '../services/translate';
-import { useIsFocused } from '@react-navigation/native';
+import { usePathname } from 'expo-router';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -175,7 +175,13 @@ export function FeedScreen() {
   };
   // ENGINE 4 Mode B: live voice translate overlay on vertical reels.
   const translateOn = useSettings((st) => st.translateEnabled);
-  const feedFocused = useIsFocused();
+  // Screen focus for the live-caption gate. NOTE: this must come from
+  // expo-router's own route store — `useIsFocused` from @react-navigation
+  // reads a NavigationContext that expo-router (which vendors its own
+  // react-navigation core) never provides, and threw
+  // "Couldn't find a navigation object" every time the Feed mounted.
+  const pathname = usePathname();
+  const feedFocused = pathname === '/' || pathname === '/index';
   const liveCaption = useLiveCaptions(translateOn && feedFocused, '');
 
   const markWatched = (videoId: string) => {
