@@ -65,7 +65,7 @@ export default function RootLayout() {
             }}
           >
             <Stack.Screen name="index" />
-            <Stack.Screen name="stage" options={{ animation: 'fade', orientation: 'landscape' }} />
+            <Stack.Screen name="stage" options={{ animation: 'fade', orientation: 'portrait' }} />
             <Stack.Screen name="theater" options={{ animation: 'fade' }} />
             <Stack.Screen name="settings" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
             <Stack.Screen name="vault" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />

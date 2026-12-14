@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import PagerView from 'react-native-pager-view';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
@@ -710,9 +710,17 @@ function FeedPlayer({
   }, [active, player, onNext]);
 
   const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be') || item.uri.includes('tiktok.com');
+  const poster = posterFor(item);
 
   return (
     <Animated.View entering={FadeIn.duration(220)} style={styles.playerWrap}>
+      {/* Poster / thumbnail layer — always painted under the player. The WebView
+          and TextureView are transparent until their first frame, so the feed
+          shows a real picture instead of a black hole while loading, and the
+          image stays visible if the stream turns out to be audio-only. */}
+      {poster ? (
+        <Image source={{ uri: poster }} style={StyleSheet.absoluteFill} resizeMode="cover" pointerEvents="none" />
+      ) : null}
       {isWeb ? (
         <WebView
           source={{ uri: embedUrl(item.uri) }}
@@ -828,6 +836,14 @@ function embedUrl(url: string): string {
   return url;
 }
 
+/** Feed thumbnail: resolver poster when present, else the YouTube still. */
+function posterFor(item: FeedItem): string | undefined {
+  if (item.posterUri) return item.posterUri;
+  const yt = item.uri.match(/(?:youtu\.be\/|v=|shorts\/)([\w-]{6,})/);
+  if (yt) return `https://i.ytimg.com/vi/${yt[1]}/hqdefault.jpg`;
+  return undefined;
+}
+
 /**
  * YouTube ships a persistent `Home | Shorts | You` pivot bar (mobile markup)
  * and desktop masthead/guide chrome that would float over the feed. Injected
@@ -849,7 +865,11 @@ const YT_CHROME_CSS = `
       height: 0 !important;
       max-height: 0 !important;
     }
-    html, body { background: #060709 !important; margin: 0 !important; }
+    // Page background MUST stay transparent: the WebView's own surface sits in
+    // front of the HTML5 video surface. An opaque page/WebView background is
+    // the classic "audio plays, video black" bug on Android — the poster image
+    // behind the WebView shows through until the video paints.
+    html, body { background: transparent !important; margin: 0 !important; }
   \`;
   document.documentElement.appendChild(style);
   return true;
@@ -987,7 +1007,7 @@ const styles = StyleSheet.create({
   fallbackText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: colors.warn },
 
   webPage: { marginBottom: 8 },
-  webview: { flex: 1, backgroundColor: colors.bg },
+  webview: { flex: 1, backgroundColor: 'transparent' },
   webLoading: {
     position: 'absolute',
     left: 0,

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,7 +7,6 @@ import { useRouter } from 'expo-router';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { StageVisualizer } from '../visualizer/StageVisualizer';
 import { WaveformScrubber } from '../components/WaveformScrubber';
-import { RotaryKnob } from '../components/RotaryKnob';
 import { usePlayer } from '../stores/playerStore';
 import { getLyrics, activeLineIndex, type LyricsPayload } from '../services/lyrics';
 import { useSettings } from '../stores/settingsStore';
@@ -16,8 +15,10 @@ import { ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 /**
- * Full-screen 3D Stage — kinetic disc + terrain + ribbon behind the transport.
- * Gyro tilt, waveform scrubber, A-B loop, sleep timer, Musungo badge.
+ * STAGE MODE — portrait, per the chosen redesign:
+ * translucent top bar · STAGE MODE display · FFT bars + ribbon over a floor
+ * glow · circular transport · pill row (EQ / VOLUME / SLEEP / SHARE).
+ * Keeps lyrics, viz-mode cycling, waveform A-B scrubbing and sleep timer.
  */
 export default function StageScreen() {
   const router = useRouter();
@@ -71,6 +72,8 @@ export default function StageScreen() {
   const setSetting = useSettings((s) => s.set);
   const vizMode = useSettings((s) => s.vizMode);
   const [sleepMenu, setSleepMenu] = useState(false);
+  const [volumeOpen, setVolumeOpen] = useState(false);
+  const volTrackW = useRef(1);
 
   useEffect(() => {
     void ensureVisualizer();
@@ -78,40 +81,43 @@ export default function StageScreen() {
 
   const musungo = preset === 'musungo';
 
+  const applyVolume = (fraction: number) => {
+    const v = Math.round(Math.max(0, Math.min(1, fraction)) * 150);
+    setSetting('volumePercent', v);
+    btPlayer.setVolume(v);
+  };
+
+  const shareTrack = () => {
+    const msg = `${current?.title ?? 'BT Player'}${current?.artist ? ` — ${current.artist}` : ''}`;
+    void Share.share({ message: msg }).catch(() => {});
+  };
+
   return (
     <View style={styles.root}>
       <StatusBar hidden />
       <StageVisualizer active />
 
       <SafeAreaView style={styles.ui} edges={['top', 'bottom', 'left', 'right']}>
-        {/* top chrome */}
+        {/* translucent top bar — back · centered title/artist · lyrics/viz */}
         <Animated.View entering={FadeIn.duration(300)} style={styles.topBar}>
           <Pressable style={styles.iconBtn} onPress={() => router.back()} hitSlop={10}>
-            <Ionicons name="chevron-down" size={20} color={colors.text} />
+            <Ionicons name="chevron-back" size={22} color={colors.text} />
           </Pressable>
           <View style={styles.titleBox}>
             <Text numberOfLines={1} style={styles.title}>
-              {current?.title ?? 'NO TRACK'}
+              {(current?.title ?? 'NO TRACK').toUpperCase()}
             </Text>
             <Text numberOfLines={1} style={styles.artist}>
-              {current?.artist ?? '—'}
+              {(current?.artist ?? '—').toUpperCase()}
             </Text>
+            <View style={styles.grabber} />
           </View>
-          {musungo ? (
-            <Animated.View entering={FadeIn} style={styles.musungoBadge}>
-              <Text style={styles.musungoText}>MUSUNGO DSP TUNED</Text>
-            </Animated.View>
-          ) : null}
           <Pressable
             style={[styles.iconBtn, lyricsOpen && styles.iconBtnOn]}
             onPress={() => setLyricsOpen((v) => !v)}
             hitSlop={10}
           >
-            <Ionicons
-              name="text"
-              size={18}
-              color={lyricsOpen ? colors.accent : colors.textDim}
-            />
+            <Ionicons name="text" size={18} color={lyricsOpen ? colors.accent : colors.textDim} />
           </Pressable>
           <Pressable
             style={[styles.iconBtn, vizMode !== 'full' && styles.iconBtnOn]}
@@ -124,10 +130,22 @@ export default function StageScreen() {
           >
             <Ionicons name="color-filter-outline" size={18} color={vizMode !== 'full' ? colors.accent : colors.textDim} />
           </Pressable>
-          <Pressable style={styles.iconBtn} onPress={() => router.push('/dsp')} hitSlop={10}>
-            <Ionicons name="options-outline" size={19} color={colors.cyan} />
-          </Pressable>
         </Animated.View>
+
+        {/* STAGE MODE display — hidden while lyrics take the stage */}
+        {!lyricsOpen ? (
+          <Animated.View entering={FadeIn.duration(320)} style={styles.brandBlock}>
+            <Text style={styles.brandTitle}>
+              <Text style={styles.brandTitleA}>STAGE </Text>
+              <Text style={styles.brandTitleB}>MODE</Text>
+            </Text>
+            <View style={styles.brandRuleRow}>
+              <View style={styles.brandRuleL} />
+              <Text style={styles.brandTag}>{musungo ? 'MUSUNGO TUNED · FEEL THE MUSIC' : 'FEEL THE MUSIC'}</Text>
+              <View style={styles.brandRuleR} />
+            </View>
+          </Animated.View>
+        ) : null}
 
         {lyricsOpen ? (
           <Animated.View entering={FadeIn.duration(220)} style={styles.lyricsPanel}>
@@ -150,10 +168,7 @@ export default function StageScreen() {
                       style={styles.lyricsLine}
                       onPress={() => btPlayer.seekTo(ln.timeMs)}
                     >
-                      <Text
-                        style={[styles.lyricsText, active && styles.lyricsTextActive]}
-                        numberOfLines={2}
-                      >
+                      <Text style={[styles.lyricsText, active && styles.lyricsTextActive]} numberOfLines={2}>
                         {ln.text}
                       </Text>
                     </Pressable>
@@ -170,9 +185,19 @@ export default function StageScreen() {
           <View style={styles.spacer} />
         )}
 
-        {/* transport + waveform */}
-        <Animated.View entering={FadeInDownSafe()} exiting={FadeOut} style={styles.deck}>
-          <View style={styles.deckInner}>
+        {/* floor glow strip — implies the mock's wet-floor reflection */}
+        {!lyricsOpen ? <View style={styles.floorGlow} pointerEvents="none" /> : null}
+
+        {/* scrub row — shuffle · waveform · repeat */}
+        <Animated.View entering={FadeIn.duration(320)} style={styles.scrubRow}>
+          <Pressable
+            hitSlop={8}
+            onPress={() => btPlayer.setShuffle(!shuffle)}
+            style={[styles.scrubSideBtn, shuffle && styles.scrubSideBtnOn]}
+          >
+            <Ionicons name="shuffle" size={16} color={shuffle ? colors.accent : colors.textDim} />
+          </Pressable>
+          <View style={styles.scrubCenter}>
             <WaveformScrubber
               uri={current?.uri ?? null}
               positionMs={positionMs}
@@ -186,93 +211,104 @@ export default function StageScreen() {
                 else btPlayer.setABLoop(a, a + 1000);
               }}
             />
-
-            <View style={styles.transport}>
-              <Pressable
-                hitSlop={8}
-                onPress={() => btPlayer.setShuffle(!shuffle)}
-                style={[styles.tBtn, shuffle && styles.tBtnOn]}
-              >
-                <Ionicons name="shuffle" size={17} color={shuffle ? colors.cyan : colors.textDim} />
-              </Pressable>
-              <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.tBtn}>
-                <Ionicons name="play-skip-back" size={22} color={colors.text} />
-              </Pressable>
-              <Pressable onPress={() => btPlayer.togglePlay()} style={styles.playBtn}>
-                <Ionicons name={playing ? 'pause' : 'play'} size={30} color={colors.bg} />
-              </Pressable>
-              <Pressable hitSlop={8} onPress={() => btPlayer.next()} style={styles.tBtn}>
-                <Ionicons name="play-skip-forward" size={22} color={colors.text} />
-              </Pressable>
-              <Pressable
-                hitSlop={8}
-                onPress={() => btPlayer.setRepeatMode((repeatMode + 1) % 3)}
-                style={[styles.tBtn, repeatMode > 0 && styles.tBtnOn]}
-              >
-                <Ionicons
-                  name={repeatMode === 2 ? 'repeat' : 'repeat'}
-                  size={17}
-                  color={repeatMode > 0 ? colors.cyan : colors.textDim}
-                />
-                {repeatMode === 2 ? <Text style={styles.repeatOne}>1</Text> : null}
-              </Pressable>
-            </View>
-
-            <View style={styles.knobsRow}>
-              <RotaryKnob
-                label="VOLUME"
-                value={volume}
-                onChange={(v) => {
-                  setSetting('volumePercent', v);
-                  btPlayer.setVolume(v);
-                }}
-                color={colors.cyan}
-                size={72}
-              />
-              <View style={styles.sleepBox}>
-                <Pressable style={styles.sleepBtn} onPress={() => setSleepMenu((m) => !m)}>
-                  <Ionicons name="moon-outline" size={14} color={colors.accent} />
-                  <Text style={styles.sleepText}>
-                    {sleepRemainingMs >= 0 ? fmtHms(sleepRemainingMs) : 'SLEEP'}
-                  </Text>
-                </Pressable>
-                {sleepMenu ? (
-                  <View style={styles.sleepMenu}>
-                    {[15, 30, 60].map((m) => (
-                      <Pressable
-                        key={m}
-                        style={styles.sleepItem}
-                        onPress={() => {
-                          btPlayer.setSleepTimer(m * 60);
-                          setSleepMenu(false);
-                        }}
-                      >
-                        <Text style={styles.sleepItemText}>{m}m</Text>
-                      </Pressable>
-                    ))}
-                    <Pressable
-                      style={styles.sleepItem}
-                      onPress={() => {
-                        btPlayer.clearSleepTimer();
-                        setSleepMenu(false);
-                      }}
-                    >
-                      <Text style={[styles.sleepItemText, { color: colors.danger }]}>OFF</Text>
-                    </Pressable>
-                  </View>
-                ) : null}
-              </View>
-              <View style={styles.knobSpacer} />
-            </View>
           </View>
+          <Pressable
+            hitSlop={8}
+            onPress={() => btPlayer.setRepeatMode((repeatMode + 1) % 3)}
+            style={[styles.scrubSideBtn, repeatMode > 0 && styles.scrubSideBtnOn]}
+          >
+            <Ionicons name="repeat" size={16} color={repeatMode > 0 ? colors.accent : colors.textDim} />
+            {repeatMode === 2 ? <Text style={styles.repeatOne}>1</Text> : null}
+          </Pressable>
+        </Animated.View>
+
+        {/* circular transport — prev · big play · next */}
+        <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
+          <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.sideBtn}>
+            <Ionicons name="play-skip-back" size={26} color={colors.text} />
+          </Pressable>
+          <Pressable onPress={() => btPlayer.togglePlay()} style={styles.playBtn}>
+            <Ionicons name={playing ? 'pause' : 'play'} size={40} color={colors.text} />
+          </Pressable>
+          <Pressable hitSlop={8} onPress={() => btPlayer.next()} style={styles.sideBtn}>
+            <Ionicons name="play-skip-forward" size={26} color={colors.text} />
+          </Pressable>
+        </Animated.View>
+
+        {/* volume slider (toggled by the VOLUME pill) */}
+        {volumeOpen ? (
+          <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} style={styles.volRow}>
+            <Ionicons name="volume-low" size={15} color={colors.textDim} />
+            <Pressable
+              style={styles.volTrack}
+              onLayout={(e) => {
+                volTrackW.current = e.nativeEvent.layout.width || 1;
+              }}
+              onPress={(e) => applyVolume(e.nativeEvent.locationX / volTrackW.current)}
+            >
+              <View style={[styles.volFill, { width: `${Math.min(100, (volume / 150) * 100)}%` }]} />
+            </Pressable>
+            <Text style={styles.volVal}>{volume}%</Text>
+          </Animated.View>
+        ) : null}
+
+        {/* pill row — EQ · VOLUME · SLEEP · SHARE */}
+        <Animated.View entering={FadeIn.duration(340)} style={styles.pillsRow}>
+          <Pressable style={styles.pill} onPress={() => router.push('/dsp')}>
+            <Ionicons name="options-outline" size={15} color={colors.text} />
+            <Text style={styles.pillText}>EQ</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, volumeOpen && styles.pillOn]}
+            onPress={() => setVolumeOpen((v) => !v)}
+          >
+            <Ionicons name="volume-high-outline" size={15} color={volumeOpen ? colors.accent : colors.text} />
+            <Text style={[styles.pillText, volumeOpen && styles.pillTextOn]}>VOLUME</Text>
+          </Pressable>
+          <View style={styles.sleepBox}>
+            <Pressable
+              style={[styles.pill, (sleepMenu || sleepRemainingMs >= 0) && styles.pillOn]}
+              onPress={() => setSleepMenu((m) => !m)}
+            >
+              <Ionicons name="moon-outline" size={15} color={sleepRemainingMs >= 0 ? colors.accent : colors.text} />
+              <Text style={[styles.pillText, sleepRemainingMs >= 0 && styles.pillTextOn]}>
+                {sleepRemainingMs >= 0 ? fmtHms(sleepRemainingMs) : 'SLEEP'}
+              </Text>
+            </Pressable>
+            {sleepMenu ? (
+              <View style={styles.sleepMenu}>
+                {[15, 30, 60].map((m) => (
+                  <Pressable
+                    key={m}
+                    style={styles.sleepItem}
+                    onPress={() => {
+                      btPlayer.setSleepTimer(m * 60);
+                      setSleepMenu(false);
+                    }}
+                  >
+                    <Text style={styles.sleepItemText}>{m}m</Text>
+                  </Pressable>
+                ))}
+                <Pressable
+                  style={styles.sleepItem}
+                  onPress={() => {
+                    btPlayer.clearSleepTimer();
+                    setSleepMenu(false);
+                  }}
+                >
+                  <Text style={[styles.sleepItemText, { color: colors.danger }]}>OFF</Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+          <Pressable style={styles.pill} onPress={shareTrack}>
+            <Ionicons name="share-outline" size={15} color={colors.text} />
+            <Text style={styles.pillText}>SHARE</Text>
+          </Pressable>
         </Animated.View>
       </SafeAreaView>
     </View>
   );
-}
-
-function FadeInDownSafe() {
-  return FadeIn.duration(320);
 }
 
 function fmtHms(ms: number): string {
@@ -285,97 +321,168 @@ function fmtHms(ms: number): string {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   ui: { flex: 1, justifyContent: 'space-between' },
-  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingTop: 8 },
+
+  /* ── top bar ── */
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    backgroundColor: 'rgba(8, 9, 12, 0.78)',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+  },
   iconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: colors.glass,
     borderWidth: 1,
     borderColor: colors.glassBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  titleBox: { flex: 1 },
-  title: { fontFamily: fonts.display, fontSize: 16, color: colors.text },
-  artist: { fontFamily: fonts.monoRegular, fontSize: 10.5, color: colors.textDim, marginTop: 1 },
-  musungoBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
+  iconBtnOn: {
     backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
+  },
+  titleBox: { flex: 1, alignItems: 'center', gap: 2 },
+  title: { fontFamily: fonts.bodyBold, fontSize: 14.5, letterSpacing: 1.4, color: colors.text },
+  artist: { fontFamily: fonts.bodyMedium, fontSize: 11, letterSpacing: 2, color: colors.accent },
+  grabber: { width: 42, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.16)', marginTop: 5 },
+
+  /* ── STAGE MODE display ── */
+  brandBlock: { alignItems: 'center', paddingTop: 26, gap: 10 },
+  brandTitle: { fontFamily: fonts.bodyBold, fontSize: 42, letterSpacing: 1.5 },
+  brandTitleA: { color: '#C9CED8' },
+  brandTitleB: { color: colors.accent },
+  brandRuleRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  brandRuleL: { width: 44, height: 2, borderRadius: 1, backgroundColor: colors.accent },
+  brandRuleR: { width: 44, height: 2, borderRadius: 1, backgroundColor: colors.textFaint },
+  brandTag: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: 11,
+    letterSpacing: 4,
+    color: colors.textDim,
+  },
+
+  spacer: { flex: 1 },
+  floorGlow: {
+    height: 64,
+    marginHorizontal: 40,
+    marginBottom: -18,
+    borderRadius: 60,
+    backgroundColor: 'rgba(255, 107, 0, 0.10)',
+  },
+
+  /* ── scrub row ── */
+  scrubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14 },
+  scrubCenter: { flex: 1 },
+  scrubSideBtn: { padding: 9, alignItems: 'center', justifyContent: 'center' },
+  scrubSideBtnOn: {
+    backgroundColor: colors.accentSoft,
+    borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.accent,
   },
-  musungoText: { fontFamily: fonts.mono, fontSize: 8.5, letterSpacing: 1.2, color: colors.accent },
-  spacer: { flex: 1 },
-  deck: { paddingHorizontal: 14, paddingBottom: 10 },
-  deckInner: {
-    backgroundColor: colors.glass,
-    borderColor: colors.glassBorder,
-    borderWidth: 1,
-    borderRadius: radius.lg,
-    padding: 14,
-    gap: 14,
+  repeatOne: { fontFamily: fonts.mono, fontSize: 8, color: colors.accent, marginTop: -3 },
+
+  /* ── transport ── */
+  transport: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 30,
+    paddingVertical: 10,
   },
-  transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 16 },
-  tBtn: { padding: 8, alignItems: 'center', justifyContent: 'center' },
-  tBtnOn: {
-    backgroundColor: colors.cyanSoft,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.cyan,
+  sideBtn: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.26)',
+    backgroundColor: 'rgba(255,255,255,0.04)',
   },
-  repeatOne: { fontFamily: fonts.mono, fontSize: 8, color: colors.cyan, marginTop: -4 },
   playBtn: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
+    width: 104,
+    height: 104,
+    borderRadius: 52,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
     shadowColor: colors.accent,
-    shadowOpacity: 0.5,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 8,
+    shadowOpacity: 0.55,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 12,
   },
-  knobsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 6 },
-  knobSpacer: { width: 84 },
-  sleepBox: { alignItems: 'center', gap: 6 },
-  sleepBtn: {
+
+  /* ── volume ── */
+  volRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    gap: 10,
+    marginHorizontal: 26,
+    backgroundColor: colors.glass,
+    borderWidth: 1,
+    borderColor: colors.glassBorder,
     borderRadius: radius.pill,
-    backgroundColor: colors.surface,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  volTrack: { flex: 1, height: 6, borderRadius: 3, backgroundColor: colors.surfaceRaised, overflow: 'hidden' },
+  volFill: { height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  volVal: { fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: 1, color: colors.textDim, width: 42, textAlign: 'right' },
+
+  /* ── pills ── */
+  pillsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+  },
+  pill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 15,
+    paddingVertical: 11,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(18, 20, 26, 0.92)',
     borderWidth: 1,
     borderColor: colors.hairline,
   },
-  sleepText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.2, color: colors.accent },
+  pillOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  pillText: { fontFamily: fonts.bodyMedium, fontSize: 12, letterSpacing: 1.2, color: colors.text },
+  pillTextOn: { color: colors.accent },
+  sleepBox: { position: 'relative' },
   sleepMenu: {
+    position: 'absolute',
+    bottom: '110%',
+    left: 0,
     backgroundColor: colors.surfaceRaised,
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.hairline,
     overflow: 'hidden',
+    zIndex: 30,
   },
-  sleepItem: { paddingHorizontal: 16, paddingVertical: 8 },
+  sleepItem: { paddingHorizontal: 18, paddingVertical: 9 },
   sleepItemText: { fontFamily: fonts.mono, fontSize: 11, color: colors.text },
 
-  iconBtnOn: {
-    backgroundColor: 'rgba(255,107,0,0.16)',
-    borderColor: 'rgba(255,107,0,0.45)',
-  },
+  /* ── lyrics ── */
   lyricsPanel: {
     marginHorizontal: 16,
     borderRadius: radius.md,
     backgroundColor: 'rgba(10,12,16,0.88)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
-    maxHeight: 240,
+    borderColor: colors.glassBorder,
+    maxHeight: 260,
     overflow: 'hidden',
   },
   lyricsScroll: { flexGrow: 0 },
@@ -393,10 +500,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   lyricsTextActive: {
-    color: '#FF6B00',
+    color: colors.accent,
     fontFamily: fonts.bodyBold,
     fontSize: 16,
-    textShadowColor: 'rgba(255,107,0,0.55)',
+    textShadowColor: colors.accent,
     textShadowRadius: 10,
     textShadowOffset: { width: 0, height: 0 },
   },
@@ -417,6 +524,6 @@ const styles = StyleSheet.create({
     paddingBottom: 8,
     paddingTop: 4,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(255,255,255,0.06)',
+    borderTopColor: colors.hairline,
   },
 });

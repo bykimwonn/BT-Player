@@ -88,6 +88,8 @@ export const btPlayer = {
   startVisualizer: () => BtPlayerCore.startVisualizer(),
   stopVisualizer: () => BtPlayerCore.stopVisualizer(),
   isVisualizerRunning: (): boolean => BtPlayerCore.isVisualizerRunning(),
+  /** Re-load the JS bundle (theme switch re-captures all styles). Sync native fn. */
+  reloadApp: () => BtPlayerCore.reloadApp(),
   requestRecordAudioPermission: (): Promise<{ granted: boolean }> =>
     BtPlayerCore.requestRecordAudioPermission(),
 

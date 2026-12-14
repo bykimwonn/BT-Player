@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts } from '../theme';
 
 export type Workspace = 'MUSIC' | 'VIDEO' | 'FEED';
 const SEGMENTS: Workspace[] = ['MUSIC', 'VIDEO', 'FEED'];
@@ -40,33 +40,28 @@ export function SegmentedSwitcher({ value, onChange }: Props) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, paddingHorizontal: 12 },
+  wrap: { flex: 1, paddingHorizontal: 6 },
   track: {
     flexDirection: 'row',
-    backgroundColor: colors.surface,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    height: 38,
+    height: 46,
     position: 'relative',
-    overflow: 'hidden',
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
   },
   seg: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   label: {
-    fontFamily: fonts.mono,
-    fontSize: 12,
-    letterSpacing: 1.4,
+    fontFamily: fonts.bodyBold,
+    fontSize: 16,
+    letterSpacing: 1.6,
     color: colors.textDim,
   },
-  labelActive: { color: colors.accent, letterSpacing: 1.8 },
+  labelActive: { color: colors.accent },
   indicator: {
     position: 'absolute',
-    top: 3,
-    bottom: 3,
+    bottom: 0,
+    height: 2.5,
     width: `${100 / SEGMENTS.length}%`,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 107, 0, 0.55)',
+    borderRadius: 2,
+    backgroundColor: colors.accent,
   },
 });

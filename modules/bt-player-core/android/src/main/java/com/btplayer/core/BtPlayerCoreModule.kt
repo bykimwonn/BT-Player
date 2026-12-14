@@ -3,6 +3,7 @@ package com.btplayer.core
 import android.Manifest
 import android.content.ComponentName
 import android.util.Log
+import com.facebook.react.ReactApplication
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslatorOptions
 import java.net.HttpURLConnection
@@ -978,6 +979,33 @@ class BtPlayerCoreModule : Module() {
       Log.w("BtPlayerCore", "getAlbumArt failed", t)
       null
     }
+  }
+
+  /**
+   * Reload the JS bundle so a theme change re-captures every StyleSheet with
+   * the new palette (styles are frozen at module load). The native playback
+   * service and downloads keep running — audio survives the reload.
+   */
+  Function("reloadApp") {
+    val app = try {
+      context.applicationContext
+    } catch (t: Throwable) {
+      Log.w("BtPlayerCore", "reloadApp: no react context", t)
+      return@Function
+    }
+    mainHandler.postDelayed({
+      try {
+        val host = (app as? ReactApplication)?.reactHost
+        if (host != null) {
+          Log.i("BtPlayerCore", "reloadApp: reloading JS for theme change")
+          host.reload("theme-change")
+        } else {
+          Log.w("BtPlayerCore", "reloadApp: application has no reactHost")
+        }
+      } catch (t: Throwable) {
+        Log.w("BtPlayerCore", "reloadApp failed", t)
+      }
+    }, 350L)
   }
 
   // endregion

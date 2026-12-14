@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -17,9 +18,20 @@ import expo.modules.kotlin.views.ExpoView
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
-  private val playerView: PlayerView = PlayerView(context).apply {
-    useController = false
-    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+  // Inflate the layout XML so PlayerView is built on a TextureView
+  // (app:surface_type="texture_view"). A SurfaceView would punch through the
+  // window and break under the theater's animated transforms — audio plays,
+  // picture vanishes. Fall back to a stock SurfaceView PlayerView if the
+  // layout resource is missing so playback never dies.
+  private val playerView: PlayerView = try {
+    LayoutInflater.from(context)
+      .inflate(R.layout.bt_video_player_view, this, false) as PlayerView
+  } catch (t: Throwable) {
+    Log.w("BtVideoView", "layout inflate failed, using stock PlayerView", t)
+    PlayerView(context).apply {
+      useController = false
+      setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+    }
   }
   private val ticker = Handler(Looper.getMainLooper())
   private val tickRunnable = object : Runnable {

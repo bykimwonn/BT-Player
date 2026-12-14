@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { createMMKV } from 'react-native-mmkv';
+import type { ThemeId } from '../theme';
 
 const mmkv = createMMKV({ id: 'bt-player-settings' });
 
@@ -73,6 +74,8 @@ export type SettingsState = {
   autostartHintShown: boolean;
   batteryHintShown: boolean;
   // appearance
+  /** App skin — see THEMES in src/theme. Applied via full JS reload. */
+  theme: ThemeId;
   stageGyroTilt: boolean;
   /** Adaptive Output engine — auto-tune DSP for the connected output. */
   adaptiveSound: boolean;
@@ -161,6 +164,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       autostartHintShown: false,
       batteryHintShown: false,
 
+      theme: 'orange',
       stageGyroTilt: true,
       adaptiveSound: true,
       stageTerrain: true,

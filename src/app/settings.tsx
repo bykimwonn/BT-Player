@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, radius, THEMES, type ThemeId } from '../theme';
 import { useSettings, EQ_LABELS } from '../stores/settingsStore';
 import { btPlayer, type AntiKillStatus } from '../native/btPlayer';
 import { clearWaveformCache } from '../services/waveformCache';
@@ -399,6 +399,30 @@ export default function SettingsScreen() {
 
         {/* 6 — Stage, Vault & About */}
         <Section title="STAGE, VAULT & ABOUT" icon="hardware-chip-outline">
+          <Row label="App theme" hint={`Home + stage skin — ${THEMES[s.theme].label}`}>
+            <View style={styles.themeSwatches}>
+              {(Object.keys(THEMES) as ThemeId[]).map((id) => {
+                const on = s.theme === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => {
+                      if (on) return;
+                      s.set('theme', id);
+                      // zustand→MMKV write is synchronous; give the press one
+                      // frame, then reload so every StyleSheet re-captures the
+                      // new palette (styles are frozen at module load).
+                      setTimeout(() => btPlayer.reloadApp(), 220);
+                    }}
+                    style={[styles.themeSwatch, on && styles.themeSwatchOn, { backgroundColor: THEMES[id].swatch[0] }]}
+                    accessibilityLabel={THEMES[id].label}
+                  >
+                    {on ? <Ionicons name="checkmark" size={13} color="#060709" /> : null}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </Row>
           <Row label="Gyro tilt on Stage">
             <Switch
               value={s.stageGyroTilt}
@@ -508,6 +532,17 @@ const styles = StyleSheet.create({
     borderColor: colors.accent,
   },
   fixText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1, color: colors.accent },
+  themeSwatches: { flexDirection: 'row', gap: 7, alignItems: 'center' },
+  themeSwatch: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
+  themeSwatchOn: { borderColor: colors.text },
   refreshBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 8 },
   refreshText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.textDim },
   input: {
