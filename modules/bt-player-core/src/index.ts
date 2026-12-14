@@ -14,6 +14,8 @@ const BtPlayerCore = requireNativeModule('BtPlayerCore');
 export const BtVideoView = requireNativeViewManager<{
   active?: boolean;
   contentFit?: 'contain' | 'cover';
+  /** Content rotation in degrees: 0 | 90 | 180 | 270. */
+  rotation?: number;
   style?: unknown;
 }>('BtPlayerCore', 'BtVideoView');
 

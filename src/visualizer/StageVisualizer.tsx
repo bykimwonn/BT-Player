@@ -26,7 +26,7 @@ import { colors } from '../theme';
  *   ribbon   → the flowing ribbon only
  */
 
-const BAR_COUNT = 56;
+const BAR_COUNT = 40;
 const FPS_INTERVAL = 1000 / 30;
 
 /** Coerce anything from persisted state / events into a finite number. */
@@ -46,10 +46,10 @@ function avgRange(fft: Float32Array, from: number, to: number): number {
   return cnt ? s / cnt / 255 : 0;
 }
 
-/** Smoothed spectrum curve as a filled + stroked ribbon path. */
+/** Smoothed spectrum band — the main flowing ribbon (mock: white/orange). */
 function buildRibbon(w: number, h: number, fft: Float32Array, t: number, energy: number): SkPath {
-  const ribY = h * 0.46;
-  const ribH = h * 0.13 * (0.75 + energy * 0.5);
+  const ribY = h * 0.5;
+  const ribH = h * 0.11 * (0.75 + energy * 0.5);
   const steps = 48;
   const p = Skia.PathBuilder.Make();
   p.moveTo(0, ribY);
@@ -69,28 +69,47 @@ function buildRibbon(w: number, h: number, fft: Float32Array, t: number, energy:
   return p.build();
 }
 
-/** Rounded-top spectrum bars along the bottom, plus a soft reflection. */
+/** Second crossing wave — the cyan sine that weaves through the ribbon. */
+function buildWave2(w: number, h: number, fft: Float32Array, t: number): SkPath {
+  const cy = h * 0.5;
+  const amp = h * 0.1;
+  const steps = 48;
+  const p = Skia.PathBuilder.Make();
+  p.moveTo(0, cy);
+  for (let i = 1; i <= steps; i++) {
+    const u = i / steps;
+    const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor((1 - u) * BIN_COUNT))]) / 255;
+    const base = Math.sin(u * Math.PI * 2.2 + t * 0.0021) * amp;
+    p.lineTo(u * w, cy + base + bin * amp * 0.55);
+  }
+  return p.build();
+}
+
+/**
+ * Symmetric spectrum bars around the vertical centre (the mock's mirrored
+ * equalizer), rounded caps, clear of the transport row.
+ */
 function buildBars(w: number, h: number, fft: Float32Array, pulse: number): SkPath {
   const p = Skia.PathBuilder.Make();
-  const bottom = h * 0.985;
-  const maxH = h * 0.42 * (1 + pulse * 0.08);
+  const cy = h * 0.5;
+  const maxH = h * 0.2 * (1 + pulse * 0.12);
   const slot = w / BAR_COUNT;
-  const bw = slot * 0.62;
-  const r = Math.min(bw / 2, 6);
+  const bw = Math.min(slot * 0.55, 16);
+  const r = Math.min(bw / 2, 8);
   for (let i = 0; i < BAR_COUNT; i++) {
-    const u = i / BAR_COUNT;
+    const u = i / (BAR_COUNT - 1);
     // Log-ish weighting: bass bins get visual room, highs stay readable.
     const idx = Math.floor(Math.pow(u, 1.35) * (BIN_COUNT - 1));
     const v = Math.min(1, n(fft[idx]) / 255);
-    const bh = Math.max(3, v * maxH);
+    const bh = Math.max(6, v * maxH);
     const x = i * slot + (slot - bw) / 2;
-    const y = bottom - bh;
-    // Rounded-top bar: rect body + semicircle cap.
-    p.addRect({ x, y: y + r, width: bw, height: Math.max(1, bh - r) });
-    p.addCircle(x + bw / 2, y + r, r);
-    // Reflection (faint, half height).
-    const rh = bh * 0.35;
-    p.addRect({ x, y: bottom + 4, width: bw, height: rh });
+    // Up half + mirrored down half, both rounded — reads as bar + reflection.
+    const topY = cy - bh;
+    p.addRect({ x, y: topY + r, width: bw, height: Math.max(1, bh - r) });
+    p.addCircle(x + bw / 2, topY + r, r);
+    const botY = cy + bh;
+    p.addRect({ x, y: cy, width: bw, height: Math.max(1, bh - r) });
+    p.addCircle(x + bw / 2, botY - r, r);
   }
   return p.build();
 }
@@ -133,6 +152,7 @@ function buildRings(w: number, h: number, bass: number, mid: number, treble: num
 type Frame = {
   bars: SkPath;
   ribbon: SkPath;
+  wave2: SkPath;
   grid: SkPath;
   rings: SkPath;
   energy: number;
@@ -143,6 +163,7 @@ type Frame = {
 const EMPTY: Frame = {
   bars: Skia.PathBuilder.Make().build(),
   ribbon: Skia.PathBuilder.Make().build(),
+  wave2: Skia.PathBuilder.Make().build(),
   grid: Skia.PathBuilder.Make().build(),
   rings: Skia.PathBuilder.Make().build(),
   energy: 0,
@@ -156,7 +177,8 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
   const mode = useSettings((s) => s.vizMode);
   const showBars = mode === 'full';
   const showRibbon = mode === 'full' || mode === 'ribbon';
-  const showGrid = terrainOn && (mode === 'full' || mode === 'terrain');
+  // Grid only in terrain mode — the mock's full stage is bars + ribbon, clean.
+  const showGrid = terrainOn && mode === 'terrain';
   const showRings = mode === 'disc';
 
   const [frame, setFrame] = useState<Frame>(EMPTY);
@@ -188,6 +210,7 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
       setFrame({
         bars: showBars ? buildBars(w, h, fft, pulseNow) : EMPTY.bars,
         ribbon: showRibbon ? buildRibbon(w, h, fft, t, energy) : EMPTY.ribbon,
+        wave2: showRibbon ? buildWave2(w, h, fft, t) : EMPTY.wave2,
         grid: showGrid ? buildGrid(w, h, fft, pulseNow) : EMPTY.grid,
         rings: showRings ? buildRings(w, h, bass, mid, energy) : EMPTY.rings,
         energy,
@@ -266,7 +289,7 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
             path={frame.ribbon}
             style="fill"
             color={colors.accent}
-            opacity={glowOpacity * 0.35}
+            opacity={glowOpacity * 0.12}
           />
           {showGrid ? (
             <Path path={frame.grid} style="stroke" strokeWidth={1.2} color={colors.cyan} opacity={0.35} />
@@ -285,8 +308,12 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
           ) : null}
           {showRibbon ? (
             <Group>
-              <Path path={frame.ribbon} style="stroke" strokeWidth={5} color={colors.cyan} opacity={0.14} />
-              <Path path={frame.ribbon} style="stroke" strokeWidth={1.8} color={colors.cyan} opacity={0.9} />
+              {/* main ribbon: white core over a wide accent halo */}
+              <Path path={frame.ribbon} style="stroke" strokeWidth={6} color={colors.accent} opacity={0.2} />
+              <Path path={frame.ribbon} style="stroke" strokeWidth={2} color={colors.text} opacity={0.92} />
+              {/* crossing cyan wave */}
+              <Path path={frame.wave2} style="stroke" strokeWidth={5} color={colors.cyan} opacity={0.16} />
+              <Path path={frame.wave2} style="stroke" strokeWidth={1.8} color={colors.cyan} opacity={0.95} />
             </Group>
           ) : null}
         </Canvas>

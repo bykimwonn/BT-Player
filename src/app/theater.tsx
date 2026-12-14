@@ -64,6 +64,7 @@ export default function TheaterScreen() {
   const [durationSec, setDurationSec] = useState(0);
   const [rate, setRate] = useState(speed);
   const [contentFit, setContentFit] = useState<'contain' | 'cover'>(pinchMode === 'fill' ? 'cover' : 'contain');
+  const [rotation, setRotation] = useState(0);
   const [brightnessDelta, setBrightnessDelta] = useState<number | null>(null);
   const [volumeShown, setVolumeShown] = useState<number | null>(null);
   const [scrubShown, setScrubShown] = useState<number | null>(null);
@@ -510,6 +511,7 @@ export default function TheaterScreen() {
               active
               style={StyleSheet.absoluteFill}
               contentFit={contentFit}
+              rotation={rotation}
             />
           </Animated.View>
 
@@ -597,6 +599,24 @@ export default function TheaterScreen() {
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={pickSpeed} hitSlop={10}>
               <Text style={styles.speedText}>{rate.toFixed(2)}×</Text>
+            </Pressable>
+            <Pressable
+              style={styles.hudBtn}
+              hitSlop={10}
+              onPress={() => {
+                const next = contentFit === 'contain' ? 'cover' : 'contain';
+                setContentFit(next);
+                setSetting('pinchMode', next === 'cover' ? 'fill' : 'fit');
+              }}
+            >
+              <Text style={styles.speedText}>{contentFit === 'contain' ? 'FIT' : 'FILL'}</Text>
+            </Pressable>
+            <Pressable
+              style={styles.hudBtn}
+              hitSlop={10}
+              onPress={() => setRotation((r) => (r + 90) % 360)}
+            >
+              <Text style={styles.speedText}>{rotation}°</Text>
             </Pressable>
           </View>
 

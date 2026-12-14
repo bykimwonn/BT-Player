@@ -49,9 +49,6 @@ export function FeedScreen() {
   const prebufferCount = useSettings((s) => s.prebufferCount);
   const poolDataMode = useSettings((s) => s.poolDataMode);
   const ytConnected = useSettings((s) => s.youtubeConnected);
-  const ttConnected = useSettings((s) => s.tiktokConnected);
-  const feedWebSource = useSettings((s) => s.feedWebSource);
-  const setSetting = useSettings((s) => s.set);
   const { height } = useWindowDimensions();
   const pageRef = useRef<PagerView>(null);
   const [page, setPage] = useState(0);
@@ -64,7 +61,7 @@ export function FeedScreen() {
   const [loadingOffline, setLoadingOffline] = useState(false);
   const [pinnedMap, setPinnedMap] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
-  const [authService, setAuthService] = useState<'youtube' | 'tiktok' | null>(null);
+  const [authService, setAuthService] = useState<'youtube' | null>(null);
   const lastRefillRef = useRef(0);
   const topicCycleRef = useRef(0);
 
@@ -219,13 +216,8 @@ export function FeedScreen() {
       .catch(() => showToast('SAVE FAILED'));
   };
 
-  // — signed-in web sources (Module 1) —
-  const webSourceUrl =
-    feedWebSource === 'youtube' && ytConnected
-      ? 'https://www.youtube.com/shorts'
-      : feedWebSource === 'tiktok' && ttConnected
-        ? 'https://www.tiktok.com/foryou'
-        : null;
+  // — signed-in YouTube Shorts (the only web source; TikTok removed) —
+  const webSourceUrl = ytConnected ? 'https://www.youtube.com/shorts' : null;
 
   // ===== offline vault =====
   if (source === 'OFFLINE') {
@@ -311,21 +303,10 @@ export function FeedScreen() {
           <PoolPill pool={pool} />
           <View style={styles.badgeRow}>
             <ConnectionBadge
-              service="youtube"
               connected={ytConnected}
-              active={feedWebSource === 'youtube'}
+              active={ytConnected}
               onPress={() => {
-                if (ytConnected) setSetting('feedWebSource', 'youtube');
-                else setAuthService('youtube');
-              }}
-            />
-            <ConnectionBadge
-              service="tiktok"
-              connected={ttConnected}
-              active={feedWebSource === 'tiktok'}
-              onPress={() => {
-                if (ttConnected) setSetting('feedWebSource', 'tiktok');
-                else setAuthService('tiktok');
+                if (!ytConnected) setAuthService('youtube');
               }}
             />
           </View>
@@ -350,7 +331,7 @@ export function FeedScreen() {
           />
           <View style={styles.webGhostHint} pointerEvents="none">
             <Text style={styles.webGhostText}>
-              {feedWebSource === 'youtube' ? 'YOUTUBE SHORTS · PERSONAL FEED' : 'TIKTOK FOR YOU · PERSONAL FEED'}
+              YOUTUBE SHORTS · PERSONAL FEED
             </Text>
           </View>
         </View>
@@ -373,21 +354,10 @@ export function FeedScreen() {
           <PoolPill pool={pool} />
           <View style={styles.badgeRow}>
             <ConnectionBadge
-              service="youtube"
               connected={ytConnected}
-              active={feedWebSource === 'youtube'}
+              active={ytConnected}
               onPress={() => {
-                if (ytConnected) setSetting('feedWebSource', 'youtube');
-                else setAuthService('youtube');
-              }}
-            />
-            <ConnectionBadge
-              service="tiktok"
-              connected={ttConnected}
-              active={feedWebSource === 'tiktok'}
-              onPress={() => {
-                if (ttConnected) setSetting('feedWebSource', 'tiktok');
-                else setAuthService('tiktok');
+                if (!ytConnected) setAuthService('youtube');
               }}
             />
           </View>
@@ -447,21 +417,10 @@ export function FeedScreen() {
         <PoolPill pool={pool} />
         <View style={styles.badgeRow}>
           <ConnectionBadge
-            service="youtube"
             connected={ytConnected}
-            active={feedWebSource === 'youtube'}
+            active={ytConnected}
             onPress={() => {
-              if (ytConnected) setSetting('feedWebSource', 'youtube');
-              else setAuthService('youtube');
-            }}
-          />
-          <ConnectionBadge
-            service="tiktok"
-            connected={ttConnected}
-            active={feedWebSource === 'tiktok'}
-            onPress={() => {
-              if (ttConnected) setSetting('feedWebSource', 'tiktok');
-              else setAuthService('tiktok');
+              if (!ytConnected) setAuthService('youtube');
             }}
           />
         </View>
@@ -558,38 +517,35 @@ function PoolPill({ pool }: { pool: PoolStats | null }) {
 
 /** Module 1 — feed top-bar connection badge (tap = select source / sign in). */
 function ConnectionBadge({
-  service,
   connected,
   active,
   onPress,
 }: {
-  service: 'youtube' | 'tiktok';
   connected: boolean;
   active: boolean;
   onPress: () => void;
 }) {
-  const isYt = service === 'youtube';
   return (
     <Pressable
       style={[
         styles.connBadge,
-        connected && (isYt ? styles.connYt : styles.connTt),
+        connected && styles.connYt,
         active && styles.connActive,
       ]}
       onPress={onPress}
     >
       <Ionicons
-        name={isYt ? 'logo-youtube' : 'logo-tiktok'}
+        name="logo-youtube"
         size={11}
-        color={connected ? (isYt ? colors.success : colors.cyan) : colors.textFaint}
+        color={connected ? colors.success : colors.textFaint}
       />
       <Text
         style={[
           styles.connText,
-          connected && { color: isYt ? colors.success : colors.cyan },
+          connected && { color: colors.success },
         ]}
       >
-        {connected ? (isYt ? 'YOUTUBE CONNECTED' : 'TIKTOK CONNECTED') : isYt ? 'SIGN IN YOUTUBE' : 'SIGN IN TIKTOK'}
+        {connected ? 'YOUTUBE CONNECTED' : 'SIGN IN WITH GOOGLE'}
       </Text>
     </Pressable>
   );
@@ -709,7 +665,7 @@ function FeedPlayer({
     };
   }, [active, player, onNext]);
 
-  const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be') || item.uri.includes('tiktok.com');
+  const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be');
   const poster = posterFor(item);
 
   return (
@@ -857,9 +813,7 @@ const YT_CHROME_CSS = `
     ytm-mobile-topbar-renderer, ytm-slim-video-action-bar-renderer,
     #masthead-container, #guide-container, ytd-mini-guide-renderer,
     ytd-browse-header-renderer, ytd-watch-flexy #secondary,
-    ytd-comments-entry-point-renderer, ytm-related-chip-cloud-renderer,
-    .tiktok-web-player div[class*="open-app"],
-    .tiktok-web-player div[class*="download-bar"] {
+    ytd-comments-entry-point-renderer, ytm-related-chip-cloud-renderer {
       display: none !important;
       visibility: hidden !important;
       height: 0 !important;
@@ -928,7 +882,6 @@ const styles = StyleSheet.create({
     borderColor: colors.hairline,
   },
   connYt: { borderColor: 'rgba(61, 220, 132, 0.5)' },
-  connTt: { borderColor: 'rgba(0, 229, 255, 0.5)' },
   connActive: { backgroundColor: colors.surfaceRaised },
   connText: { fontFamily: fonts.mono, fontSize: 8, letterSpacing: 0.8, color: colors.textFaint },
 

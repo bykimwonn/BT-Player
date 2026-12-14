@@ -137,17 +137,9 @@ export async function resolveFeed(topic: string): Promise<FeedItem[]> {
   store.setLoading(true);
 
   if (!base) {
-    // No resolver configured → build the feed from on-device search parsing.
-    try {
-      const items = await fetchSearchFeed(topic);
-      if (items.length > 0) {
-        store.setResolverOk(true);
-        store.setItems(items);
-        return items;
-      }
-    } catch {
-      /* fall through to the WebView route */
-    }
+    // No resolver → the signed-in Shorts feed or the YouTube WebView fallback
+    // renders (first-build behaviour). Search-parsed items still feed the
+    // offline pool through fetchTopic below.
     store.setResolverOk(false);
     store.setItems([]);
     return [];

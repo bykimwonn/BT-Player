@@ -763,6 +763,7 @@ class BtPlayerCoreModule : Module() {
   View(BtVideoView::class) {
     Prop("active") { view: BtVideoView, active: Boolean -> view.bind(active) }
     Prop("contentFit") { view: BtVideoView, fit: String -> view.setFit(fit) }
+    Prop("rotation") { view: BtVideoView, deg: Int -> view.setRotationDeg(deg) }
   }
 
   // endregion

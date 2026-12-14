@@ -57,6 +57,38 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
     }
   }
 
+  private var rotationDeg = 0
+
+  /** Content rotation (0/90/180/270) — scaled so the rotated frame never clips. */
+  fun setRotationDeg(deg: Int) {
+    rotationDeg = ((deg % 360) + 360) % 360
+    applyRotation()
+  }
+
+  private fun applyRotation() {
+    try {
+      playerView.rotation = rotationDeg.toFloat()
+      if (rotationDeg == 90 || rotationDeg == 270) {
+        // Rotated bounding box has swapped dims — shrink so it fits the host.
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val scale = if (w > 0f && h > 0f) minOf(w / h, h / w) else 1f
+        playerView.scaleX = scale
+        playerView.scaleY = scale
+      } else {
+        playerView.scaleX = 1f
+        playerView.scaleY = 1f
+      }
+    } catch (t: Throwable) {
+      Log.w("BtVideoView", "applyRotation failed", t)
+    }
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    if (rotationDeg != 0) applyRotation()
+  }
+
   fun bind(active: Boolean) {
     try {
       if (active) {

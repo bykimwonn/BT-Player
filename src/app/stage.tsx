@@ -161,9 +161,6 @@ export default function StageScreen() {
           <View style={styles.spacer} />
         )}
 
-        {/* floor glow strip — implies the mock's wet-floor reflection */}
-        {!lyricsOpen ? <View style={styles.floorGlow} pointerEvents="none" /> : null}
-
         {/* circular transport — prev · big play · next */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
           <Pressable hitSlop={8} onPress={() => btPlayer.previous()} style={styles.sideBtn}>
@@ -243,13 +240,6 @@ const styles = StyleSheet.create({
   },
 
   spacer: { flex: 1 },
-  floorGlow: {
-    height: 64,
-    marginHorizontal: 40,
-    marginBottom: -18,
-    borderRadius: 60,
-    backgroundColor: 'rgba(255, 107, 0, 0.10)',
-  },
 
   /* ── transport ── */
   transport: {
