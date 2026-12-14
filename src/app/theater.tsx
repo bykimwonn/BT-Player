@@ -19,15 +19,19 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
-import { useVideoPlayer, VideoView, type VideoPlayer } from 'expo-video';
+import { createTheaterPlayer } from '../services/nativeVideoPlayer';
+import { BtVideoView } from '../../modules/bt-player-core/src/index';
 import * as Brightness from 'expo-brightness';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useVideo } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
 import { btPlayer } from '../native/btPlayer';
+import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { enterGhostMode, exitGhostMode } from '../hooks/useEngine';
 import { parseSubtitles, type Cue } from '../services/subtitles';
+import { fetchEnglishSubs } from '../services/autoSubs';
+import { translateCached, useLiveCaptions, prepareTranslation, targetLang } from '../services/translate';
 import { colors, fonts, radius } from '../theme';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -65,16 +69,20 @@ export default function TheaterScreen() {
   const [scrubShown, setScrubShown] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
   const [subtitleSync, setSubtitleSync] = useState(useSettings.getState().subtitleSyncSec);
-  const [pip, setPip] = useState(false);
+  // ENGINE 4: TRANSLATE → EN (Mode A cue translation / Mode B live captions)
+  const translateOn = useSettings((st) => st.translateEnabled);
+  const [cueTrans, setCueTrans] = useState<Record<number, string>>({});
+
   const [error, setError] = useState<string | null>(null);
 
-  const videoRef = useRef<React.ComponentRef<typeof VideoView>>(null);
+  // ENGINE 2: native FFmpeg player (NextLib renderers) behind the same API.
+  const player = useMemo(
+    () => createTheaterPlayer(item?.uri ?? '', true, speed),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [item?.uri]
+  );
 
-  const player = useVideoPlayer(item?.uri ?? null, (p: VideoPlayer) => {
-    p.timeUpdateEventInterval = 0.25;
-    p.play();
-    p.playbackRate = speed;
-  });
+  useEffect(() => () => player.release(), [player]);
 
   // — HUD auto-hide —
   const bumpHud = useCallback(() => {
@@ -129,6 +137,80 @@ export default function TheaterScreen() {
     return cues.find((c) => t >= c.start && t <= c.end) ?? null;
   }, [cues, positionSec, subtitleSync]);
 
+  // ENGINE 4 Step 1: sibling .srt / .en.srt beside the file, else auto-fetch
+  // from OpenSubtitles for movies longer than 10 minutes.
+  useEffect(() => {
+    if (!item) return;
+    let alive = true;
+    setCues([]);
+    setCueTrans({});
+    const filename = decodeURIComponent(
+      (item.uri.split('/').pop() ?? item.title ?? 'video').replace(/\?.*$/, '')
+    );
+    const trySibling = async (path: string) => {
+      const base = path.replace(/\.[a-z0-9]+$/i, '');
+      for (const candidate of [`${base}.srt`, `${base}.en.srt`]) {
+        try {
+          const f = new File(candidate);
+          if (f.exists) {
+            const parsed = parseSubtitles(await f.text());
+            if (parsed.length > 0) {
+              if (alive) setCues(parsed);
+              return true;
+            }
+          }
+        } catch {
+          /* next */
+        }
+      }
+      return false;
+    };
+    const autoFetch = async () => {
+      if (item.durationMs < 10 * 60 * 1000) return;
+      const got = await fetchEnglishSubs({
+        uri: item.uri,
+        filename,
+        durationMs: item.durationMs,
+      });
+      if (alive && got && got.length > 0) setCues(got);
+    };
+    if (item.uri.startsWith('file://')) {
+      const path = decodeURIComponent(item.uri.replace('file://', ''));
+      void trySibling(path).then((hit) => {
+        if (!hit) void autoFetch();
+      });
+    } else if (item.uri.startsWith('content://') || item.uri.startsWith('/')) {
+      void autoFetch();
+    }
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.uri]);
+
+  // ENGINE 4 Mode A: translate each active cue on demand (MMKV-cached).
+  useEffect(() => {
+    if (!translateOn || !activeCue) return;
+    if (cueTrans[activeCue.start] !== undefined) return;
+    let alive = true;
+    void translateCached(activeCue.text, 'auto', targetLang()).then((t) => {
+      if (alive && t) {
+        setCueTrans((prev) => ({ ...prev, [activeCue.start]: t }));
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [translateOn, activeCue, cueTrans]);
+
+  // Prepare the ML Kit model once when the toggle turns on.
+  useEffect(() => {
+    if (translateOn) void prepareTranslation(targetLang()).catch(() => {});
+  }, [translateOn]);
+
+  // ENGINE 4 Mode B: no subtitle track → live voice translate overlay.
+  const liveCaption = useLiveCaptions(translateOn && cues.length === 0, '');
+
   const seekBy = useCallback(
     (deltaSec: number) => {
       const next = Math.max(0, Math.min(durationSec || Infinity, positionSec + deltaSec));
@@ -176,6 +258,27 @@ export default function TheaterScreen() {
     }
   }, [bumpHud]);
 
+  // ENGINE 2: dual-audio (.mkv) track cycling with a transient HUD tag.
+  const flashRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cycleAudioTrack = useCallback(async () => {
+    try {
+      const groups = await btPlayer.videoTracks();
+      const audio = groups.find((g) => g.type === 'AUDIO');
+      if (!audio || audio.tracks.length < 2) {
+        setError('SINGLE AUDIO TRACK');
+      } else {
+        const cur = audio.tracks.findIndex((t) => t.selected);
+        const nextIdx = ((cur < 0 ? 0 : cur) + 1) % audio.tracks.length;
+        await btPlayer.videoSelectAudio(audio.groupIndex, audio.tracks[nextIdx].trackIndex);
+        setError(`AUDIO: ${audio.tracks[nextIdx].label.toUpperCase()}`);
+      }
+      if (flashRef.current) clearTimeout(flashRef.current);
+      flashRef.current = setTimeout(() => setError(null), 2200);
+    } catch {
+      /* track query unavailable */
+    }
+  }, []);
+
   const pickSpeed = useCallback(() => {
     const idx = SPEEDS.indexOf(rate);
     setRate(SPEEDS[(idx + 1) % SPEEDS.length]);
@@ -192,19 +295,40 @@ export default function TheaterScreen() {
     [subtitleSync, setSetting, bumpHud]
   );
 
+  // ENGINE 6: native activity PiP — RemoteActions (rewind/toggle/next) + auto
+  // enter via onUserLeaveHint when Home is pressed during playback.
   const togglePip = useCallback(async () => {
     try {
-      if (pip) {
-        await videoRef.current?.stopPictureInPicture();
-        setPip(false);
-      } else {
-        await videoRef.current?.startPictureInPicture();
-        setPip(true);
-      }
+      const res = await btPlayer.enterPip();
+      if (res !== 'ok') setError('PIP UNAVAILABLE');
     } catch {
       setError('PIP UNAVAILABLE');
     }
-  }, [pip]);
+  }, []);
+
+  useEffect(() => {
+    setPipOwner('theater');
+    void btPlayer.setPiPContext(!ghostActive && player.playing, 16, 9);
+    const playingSub = player.addListener('playingChange', () => {
+      void btPlayer.setPiPContext(!ghostActive && player.playing, 16, 9);
+    });
+    const pipSub = btPlayer.onPipAction((e) => {
+      if (getPipOwner() !== 'theater') return;
+      if (e.action === 'toggle') {
+        if (player.playing) player.pause();
+        else player.play();
+      } else if (e.action === 'rewind') {
+        player.seekBy(-10000);
+      }
+      // 'next' — the gesture theater plays one item; no queue to advance.
+    });
+    return () => {
+      playingSub.remove();
+      pipSub.remove();
+      void btPlayer.setPiPContext(false, 16, 9);
+      if (getPipOwner() === 'theater') setPipOwner(null);
+    };
+  }, [player, ghostActive]);
 
   // — gesture shared values —
   const brightnessBase = useSharedValue(0.5);
@@ -225,6 +349,15 @@ export default function TheaterScreen() {
   const showVolume = (v: number) => setVolumeShown(v);
   const showScrub = (v: number | null) => setScrubShown(v);
   const setHudJs = (v: boolean) => setHud(v);
+
+  // NOTE: shared values captured by edgePan worklets MUST be declared before
+  // the gesture — reanimated snapshots the closure at creation time, and a
+  // later `const` would be undefined inside the worklet (crash: "Cannot set
+  // property 'value' of undefined").
+  const mode = useSharedValue<'idle' | 'brightness' | 'volume' | 'scrub'>('idle');
+  const startY = useSharedValue(0);
+  const startX = useSharedValue(0);
+  const base = useSharedValue(0);
 
   const edgePan = Gesture.Pan()
     .maxPointers(1)
@@ -276,11 +409,6 @@ export default function TheaterScreen() {
       mode.value = 'idle';
       runOnJS(setHudJs)(true);
     });
-
-  const mode = useSharedValue<'idle' | 'brightness' | 'volume' | 'scrub'>('idle');
-  const startY = useSharedValue(0);
-  const startX = useSharedValue(0);
-  const base = useSharedValue(0);
 
   const applyBrightness = async (v: number) => {
     try {
@@ -378,22 +506,32 @@ export default function TheaterScreen() {
       <GestureDetector gesture={composed}>
         <View style={StyleSheet.absoluteFill}>
           <Animated.View style={[StyleSheet.absoluteFill, zoomStyle]}>
-            <VideoView
-              ref={videoRef}
-              player={player}
+            <BtVideoView
+              active
               style={StyleSheet.absoluteFill}
-              nativeControls={false}
               contentFit={contentFit}
-              surfaceType="textureView"
-              allowsPictureInPicture
-              onPictureInPictureStart={() => setPip(true)}
-              onPictureInPictureStop={() => setPip(false)}
             />
           </Animated.View>
 
           {activeCue ? (
             <View style={styles.cueWrap} pointerEvents="none">
               <Text style={styles.cue}>{activeCue.text}</Text>
+              {translateOn && cueTrans[activeCue.start] ? (
+                <Text style={styles.cueTranslated}>{cueTrans[activeCue.start]}</Text>
+              ) : null}
+            </View>
+          ) : null}
+
+          {!activeCue && liveCaption ? (
+            <View style={styles.liveCaptionWrap} pointerEvents="none">
+              {liveCaption.translated ? (
+                <Text style={styles.liveCaptionMain}>{liveCaption.translated}</Text>
+              ) : null}
+              {liveCaption.translated && liveCaption.original ? (
+                <Text style={styles.liveCaptionSub}>{liveCaption.original}</Text>
+              ) : (
+                <Text style={styles.liveCaptionMain}>{liveCaption.original}</Text>
+              )}
             </View>
           ) : null}
 
@@ -449,10 +587,13 @@ export default function TheaterScreen() {
               {item.title}
             </Text>
             <Pressable style={styles.hudBtn} onPress={() => void togglePip()} hitSlop={10}>
-              <Ionicons name={pip ? 'contract' : 'pie-chart-outline'} size={18} color={colors.text} />
+              <Ionicons name="pie-chart-outline" size={18} color={colors.text} />
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={() => void loadSubtitles()} hitSlop={10}>
               <Ionicons name="documents-outline" size={18} color={colors.text} />
+            </Pressable>
+            <Pressable style={styles.hudBtn} onPress={() => void cycleAudioTrack()} hitSlop={10}>
+              <Ionicons name="musical-notes-outline" size={18} color={colors.text} />
             </Pressable>
             <Pressable style={styles.hudBtn} onPress={pickSpeed} hitSlop={10}>
               <Text style={styles.speedText}>{rate.toFixed(2)}×</Text>
@@ -480,6 +621,15 @@ export default function TheaterScreen() {
               <Text style={styles.syncValue}>{subtitleSync > 0 ? `+${subtitleSync.toFixed(1)}` : subtitleSync.toFixed(1)}s</Text>
               <Pressable style={styles.actionBtn} onPress={() => adjustSync(0.1)}>
                 <Text style={styles.actionText}>SYNC +0.1</Text>
+              </Pressable>
+
+              <Pressable
+                style={[styles.actionBtn, translateOn && styles.actionBtnOn]}
+                onPress={() => setSetting('translateEnabled', !translateOn)}
+              >
+                <Text style={[styles.actionText, translateOn && { color: colors.accent }]}>
+                  TRANSLATE → EN
+                </Text>
               </Pressable>
 
               <View style={styles.actionSpacer} />
@@ -637,5 +787,46 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
     color: colors.textFaint,
     textAlign: 'center',
+  },
+
+  actionBtnOn: {
+    borderColor: 'rgba(255,107,0,0.6)',
+    backgroundColor: 'rgba(255,107,0,0.14)',
+  },
+  cueTranslated: {
+    marginTop: 6,
+    fontFamily: fonts.bodyBold,
+    fontSize: 17,
+    color: '#FF6B00',
+    textAlign: 'center',
+    textShadowColor: 'rgba(255,107,0,0.5)',
+    textShadowRadius: 10,
+    textShadowOffset: { width: 0, height: 0 },
+  },
+  liveCaptionWrap: {
+    position: 'absolute',
+    left: 24,
+    right: 24,
+    bottom: 120,
+    alignItems: 'center',
+    gap: 4,
+  },
+  liveCaptionMain: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 17,
+    color: '#FF6B00',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.85)',
+    textShadowRadius: 8,
+    textShadowOffset: { width: 0, height: 2 },
+  },
+  liveCaptionSub: {
+    fontFamily: fonts.body,
+    fontSize: 13,
+    color: 'rgba(255,255,255,0.85)',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0,0,0,0.85)',
+    textShadowRadius: 8,
+    textShadowOffset: { width: 0, height: 2 },
   },
 });

@@ -33,6 +33,12 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      - name: Native contract test (catches null.catch crash class)
+        run: node scripts/verify-native-contract.mjs
+
+      - name: Lint
+        run: npx expo lint
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -133,6 +139,24 @@ jobs:
           free -h
           df -h /
 
+      - name: Diagnose engine dependencies
+        working-directory: android
+        run: |
+          OUT="$GITHUB_WORKSPACE/engine-deps.txt"
+          {
+            echo "=== engine deps on classpath ==="
+            ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|nextlib|media3-ui|media3-exoplayer" | head -20
+            echo "=== mlkit files in gradle cache ==="
+            find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -25
+            echo "=== aar class contents ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR: $(basename "$a")"
+              unzip -p "$a" classes.jar > /tmp/cj_$(basename "$a").jar 2>/dev/null && unzip -l /tmp/cj_$(basename "$a").jar | grep -E "Translation.class|LanguageIdentification.class|TranslatorOptions.class|DownloadConditions.class" || echo "(classes.jar missing or no match)"
+            done
+          } > "$OUT" 2>&1 || true
+          tr '\n' '|' < "$OUT" | head -c 3000 > "$OUT.oneline"
+          echo "::notice title=Engine dependency diagnostics::$(cat "$OUT.oneline")"
+
       - name: Build release APK
         working-directory: android
         timeout-minutes: 50
@@ -159,7 +183,72 @@ jobs:
             done
           ) &
           HEARTBEAT=$!
-          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
+          cat > /tmp/kotlincp.gradle <<'GRADLE'
+          allprojects { proj ->
+            proj.afterEvaluate {
+              proj.tasks.configureEach { t ->
+                if (t.getClass().getName().contains("KotlinCompile") && t.project.path == ":bt-player-core") {
+                  t.doFirst {
+                    try {
+                      def cfg = t.project.configurations.findByName("releaseCompileClasspath")
+                      if (cfg != null) {
+                        def fs = cfg.files
+                        def ml = fs.findAll { it.name.toLowerCase().contains("mlkit") }
+                        logger.lifecycle("CFG-SIZE: " + fs.size() + " MLKIT: " + ml.collect { it.name })
+                      }
+                    } catch (Throwable e) {
+                      def causes = []
+                      def cur = e
+                      while (cur != null) { causes << (cur.getClass().getSimpleName() + ": " + cur.message); cur = cur.cause }
+                      logger.lifecycle("CFG-ERR: " + causes.join(" <<< "))
+                    }
+                    try {
+                      def ms = t.getClass().getMethods().findAll { (it.name.toLowerCase().contains("classpath") || it.name.toLowerCase().contains("libraries")) && it.parameterCount == 0 }
+                      ms.each { mm ->
+                        try {
+                          def v = mm.invoke(t)
+                          def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
+                          def mln = names.findAll { it.toLowerCase().contains("mlkit") }
+                          logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
+                          if (mm.name == "getLibraries") {
+                            v.each { f ->
+                              if (f instanceof java.io.File && (f.name.startsWith("translate-") || f.name.startsWith("language-id-") || f.name.startsWith("common-18"))) {
+                                def z = null
+                                try {
+                                  z = new java.util.zip.ZipFile(f)
+                                  def cnt = 0
+                                  def sample = []
+                                  def en = z.entries()
+                                  while (en.hasMoreElements()) {
+                                    def e = en.nextElement()
+                                    if (!e.isDirectory()) {
+                                      cnt++
+                                      if (e.name.contains("mlkit") && sample.size() < 6) sample << e.name + ":" + e.size
+                                    }
+                                  }
+                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " entries=" + cnt + " mlkitSample=" + sample)
+                                } catch (Throwable ze) {
+                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " ZIPERR=" + ze.getClass().getSimpleName() + ": " + ze.message)
+                                } finally {
+                                  try { z?.close() } catch (Throwable ignore) {}
+                                }
+                              }
+                            }
+                          }
+                        } catch (Throwable e2) {
+                          logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
+                        }
+                      }
+                    } catch (Throwable e) {
+                      logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
+                    }
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+          nice -n 5 ./gradlew assembleRelease -I /tmp/kotlincp.gradle --console=plain --max-workers=1 \
             -Pkotlin.compiler.execution.strategy=in-process > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           kill "$HEARTBEAT" 2>/dev/null || true
           wait "$HEARTBEAT" 2>/dev/null || true
@@ -183,6 +272,11 @@ jobs:
             echo "### Build diagnostics"
             echo '```'
             if [ -f "$LOG" ]; then
+              echo '--- kotlin classpath hook ---'
+              grep -E "KCP-" "$LOG" | head -10
+              echo '--- FIRST kotlin errors ---'
+              grep -E "e: file" "$LOG" | head -40
+              echo '--- FAILURE block ---'
               grep -A12 "FAILURE:" "$LOG" | head -40
               echo '--- last 80 lines ---'
               tail -80 "$LOG"
@@ -191,12 +285,59 @@ jobs:
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY" || true
+          # Post-build ML Kit forensics: force artifact resolution NOW (build already
+          # attempted downloads) and list what actually landed in the cache.
+          {
+            echo "=== mlkit files in cache AFTER build ==="
+            find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -30
+            echo "=== aar sanity: size + first bytes ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR $(basename "$a") size=$(stat -c%s "$a") head=$(head -c 40 "$a" | tr -cd '[:print:]')"
+            done
+            echo "=== aar class contents (post-build) ==="
+            for a in $(find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -name "*.aar" 2>/dev/null); do
+              echo "AAR: $(basename "$a")"
+              unzip -p "$a" classes.jar > /tmp/pcls.jar 2>/dev/null && unzip -l /tmp/pcls.jar | grep -E "Translation.class|LanguageIdentification.class|TranslatorOptions.class|DownloadConditions.class" || echo "(classes.jar unreadable)"
+            done
+            echo "=== resolved mlkit classpath files ==="
+            cat > /tmp/dumpcp.gradle <<'GRADLE'
+          allprojects { proj ->
+            proj.afterEvaluate {
+              if (proj.path == ":bt-player-core") {
+                proj.tasks.register("dumpMlkitCp") {
+                  doLast {
+                    def cfg = proj.configurations.findByName("releaseCompileClasspath")
+                    if (cfg != null) {
+                      try {
+                        cfg.resolve().each { f ->
+                          if (f.name.contains("mlkit")) logger.lifecycle("MLCPE: " + f.name)
+                        }
+                      } catch (Throwable t) {
+                        def causes = []
+                        def cur = t
+                        while (cur != null) { causes << (cur.getClass().getSimpleName() + ": " + cur.message); cur = cur.cause }
+                        logger.lifecycle("MLCPE-ERR: " + causes.join(" <- "))
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          GRADLE
+            (cd "$GITHUB_WORKSPACE/android" && ./gradlew -I /tmp/dumpcp.gradle :bt-player-core:dumpMlkitCp 2>&1 | grep -E "^MLCPE" | head -20) || true
+            echo "=== dependencyInsight translate (post-build) ==="
+            (cd "$GITHUB_WORKSPACE/android" && ./gradlew -q :bt-player-core:dependencyInsight --dependency com.google.mlkit:translate --configuration releaseCompileClasspath 2>&1 | head -25) || true
+          } > "$GITHUB_WORKSPACE/mlkit-forensics.txt" 2>&1 || true
+          tr '\n' '|' < "$GITHUB_WORKSPACE/mlkit-forensics.txt" | head -c 3000 > "$GITHUB_WORKSPACE/mlkit-forensics.oneline"
+          echo "::notice title=ML Kit post-build forensics::$(cat "$GITHUB_WORKSPACE/mlkit-forensics.oneline")"
           if [ -f "$LOG" ]; then
             ERRORS=$(
               {
-                grep -A12 "FAILURE:" "$LOG" | head -16
-                echo '~~~~ log tail ~~~~'
-                tail -45 "$LOG"
+                grep -E "KCP-" "$LOG" | head -6
+                grep -E "e: file" "$LOG" | head -25
+                echo '~~~~ FAILURE ~~~~'
+                grep -A8 "FAILURE:" "$LOG" | head -12
               } | tr '\n' '|' | tr -d '\r' | head -c 3800 || true
             )
             echo "::error title=Build failed (diagnostics)::${ERRORS:-gradle.log empty}"

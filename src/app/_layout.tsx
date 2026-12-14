@@ -13,6 +13,7 @@ import { SpaceMono_700Bold } from '@expo-google-fonts/space-mono';
 import { useEngineBootstrap } from '../hooks/useEngine';
 import { startShareReceiver } from '../services/shareReceiver';
 import { colors } from '../theme';
+import { ErrorBoundary } from '../components/ErrorBoundary';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
@@ -30,8 +31,12 @@ export default function RootLayout() {
   useEngineBootstrap();
 
   useEffect(() => {
-    const stop = startShareReceiver();
-    return stop;
+    try {
+      return startShareReceiver();
+    } catch (e) {
+      console.warn('[BTPlayer] share receiver failed', e);
+      return undefined;
+    }
   }, []);
 
   useEffect(() => {
@@ -50,20 +55,23 @@ export default function RootLayout() {
     <GestureHandlerRootView style={styles.flex}>
       <SafeAreaProvider>
         <StatusBar style="light" />
-        <Stack
-          screenOptions={{
-            headerShown: false,
-            contentStyle: { backgroundColor: colors.bg },
-            animation: 'fade_from_bottom',
-          }}
-        >
-          <Stack.Screen name="index" />
-          <Stack.Screen name="stage" options={{ animation: 'fade', orientation: 'landscape' }} />
-          <Stack.Screen name="theater" options={{ animation: 'fade' }} />
-          <Stack.Screen name="settings" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="vault" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-          <Stack.Screen name="dsp" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
-        </Stack>
+        {/* §1 render-error fence: recovers the UI instead of force-closing. */}
+        <ErrorBoundary>
+          <Stack
+            screenOptions={{
+              headerShown: false,
+              contentStyle: { backgroundColor: colors.bg },
+              animation: 'fade_from_bottom',
+            }}
+          >
+            <Stack.Screen name="index" />
+            <Stack.Screen name="stage" options={{ animation: 'fade', orientation: 'portrait' }} />
+            <Stack.Screen name="theater" options={{ animation: 'fade' }} />
+            <Stack.Screen name="settings" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="vault" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+            <Stack.Screen name="dsp" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
+          </Stack>
+        </ErrorBoundary>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );

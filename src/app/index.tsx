@@ -40,22 +40,24 @@ export default function HomeScreen() {
 
   return (
     <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
+      {/* Wordmark header — BT PLAYER + accent rule, utilities right. */}
       <View style={styles.header}>
-        <SegmentedSwitcher value={workspace} onChange={setWorkspace} />
-        <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
-          <Ionicons name="lock-closed-outline" size={19} color={colors.cyan} />
-        </Pressable>
-        <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
-          <Ionicons name="settings-outline" size={19} color={colors.text} />
-        </Pressable>
+        <View style={styles.wordmarkBlock}>
+          <Text style={styles.wordmark}>BT PLAYER</Text>
+          <View style={styles.wordmarkRule} />
+        </View>
+        <View style={styles.headerIcons}>
+          <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
+            <Ionicons name="lock-closed-outline" size={18} color={colors.cyan} />
+          </Pressable>
+          <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
+            <Ionicons name="settings-outline" size={18} color={colors.text} />
+          </Pressable>
+        </View>
       </View>
 
-      <View style={styles.brandRow}>
-        <View style={styles.screw} />
-        <Text style={styles.brand}>BT PLAYER</Text>
-        <View style={styles.brandLine} />
-        <Text style={styles.brandSub}>TACTILE HARDWARE</Text>
-        <View style={styles.screw} />
+      <View style={styles.tabsRow}>
+        <SegmentedSwitcher value={workspace} onChange={setWorkspace} />
       </View>
 
       <View style={styles.content}>
@@ -81,29 +83,27 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  header: { flexDirection: 'row', alignItems: 'center', paddingTop: 6, gap: 4 },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingTop: 10,
+  },
+  wordmarkBlock: { gap: 7 },
+  wordmark: { fontFamily: fonts.bodyBold, fontSize: 23, letterSpacing: 0.6, color: colors.text },
+  wordmarkRule: { width: 54, height: 3, borderRadius: 2, backgroundColor: colors.accent },
+  headerIcons: { flexDirection: 'row', gap: 8, paddingTop: 2 },
   iconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.hairline,
-    marginRight: 6,
   },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    marginTop: 12,
-    marginBottom: 6,
-  },
-  screw: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.surfaceRaised },
-  brand: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 3, color: colors.accent },
-  brandLine: { flex: 1, height: 1, backgroundColor: colors.hairline },
-  brandSub: { fontFamily: fonts.monoRegular, fontSize: 8, letterSpacing: 2, color: colors.textFaint },
+  tabsRow: { marginTop: 14 },
   content: { flex: 1 },
 });

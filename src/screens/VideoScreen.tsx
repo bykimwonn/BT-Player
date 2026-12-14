@@ -3,18 +3,19 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeInDown } from 'react-native-reanimated';
 import { scanVideos } from '../services/mediaScanner';
 import { useVideo, type VideoItem } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
 import { enterGhostMode } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 import { fmt } from '../components/WaveformScrubber';
+import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 
 type LocalVideo = VideoItem;
 
 /** VIDEO workspace — local library + Ghost Mode entry + theater hand-off. */
 export function VideoScreen() {
+  const identify = useIdentify();
   const router = useRouter();
   const [videos, setVideos] = useState<LocalVideo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,6 +57,8 @@ export function VideoScreen() {
         <Text style={styles.hint}>TAP → THEATER · LONG-PRESS → GHOST</Text>
       </View>
 
+      <IdentifyFab ctl={identify} bottom={24} />
+
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.cyan} />
@@ -72,7 +75,9 @@ export function VideoScreen() {
           keyExtractor={(v) => v.id}
           contentContainerStyle={styles.listContent}
           renderItem={({ item, index }) => (
-            <Animated.View entering={FadeInDown.delay(Math.min(index, 10) * 20).duration(240)}>
+            // Plain View: entering animations strand recycled FlashList cells at
+            // opacity 0 (blank gaps) — §1 layout guard.
+            <View>
               <Pressable
                 style={styles.card}
                 onPress={() => openTheater(index)}
@@ -94,7 +99,7 @@ export function VideoScreen() {
                   <Ionicons name="headset" size={15} color={colors.cyan} />
                 </View>
               </Pressable>
-            </Animated.View>
+            </View>
           )}
         />
       )}
@@ -133,7 +138,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.hairline,
-    padding: 10,
+    height: 84,
+    paddingHorizontal: 10,
     marginBottom: 8,
   },
   thumb: {

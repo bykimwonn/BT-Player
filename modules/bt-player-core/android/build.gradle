@@ -14,8 +14,20 @@ android {
   }
 }
 
+repositories {
+  google()
+  mavenCentral()
+}
+
 dependencies {
   implementation 'androidx.media3:media3-exoplayer:1.9.1'
   implementation 'androidx.media3:media3-session:1.9.1'
   implementation 'androidx.media3:media3-common:1.9.1'
+  // ENGINE 2: bundled FFmpeg decoders (pins media3 1.9.1 exactly) + PlayerView
+  api 'io.github.anilbeesetti:nextlib-media3ext:1.9.1-0.11.0'
+  api 'androidx.media3:media3-ui:1.9.1'
+  // ENGINE 4: on-device translation + language identification
+  api 'com.google.mlkit:translate:17.0.3'
+  api 'com.google.mlkit:language-id:17.0.6'
+  implementation 'androidx.work:work-runtime-ktx:2.10.1'
 }

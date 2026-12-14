@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -25,6 +26,18 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import android.util.Log
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -140,11 +153,29 @@ class BTPlaybackService : MediaSessionService() {
       .setUsage(C.USAGE_MEDIA)
       .build()
 
-    val exo = ExoPlayer.Builder(this)
+    // Module 2: 500 MB SimpleCache — http(s) sources are cached for offline
+    // replay; local content/file sources bypass the cache (never copied in).
+    val mediaCache = try {
+      synchronized(BTPlaybackService::class.java) {
+        sharedCache ?: SimpleCache(
+          File(cacheDir, "bt_media_cache"),
+          LeastRecentlyUsedCacheEvictor(500L * 1024L * 1024L),
+          StandaloneDatabaseProvider(this)
+        ).also { sharedCache = it }
+      }
+    } catch (t: Throwable) {
+      Log.w("BtPlayback", "media cache unavailable", t)
+      null
+    }
+
+    val exoBuilder = ExoPlayer.Builder(this)
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(true)
-      .setWakeMode(C.WAKE_MODE_LOCAL)
-      .build()
+      .setWakeMode(C.WAKE_MODE_NETWORK)
+    if (mediaCache != null) {
+      exoBuilder.setMediaSourceFactory(HybridMediaSourceFactory(this, mediaCache))
+    }
+    val exo = exoBuilder.build()
     exo.addListener(playerListener)
     player = exo
 
@@ -168,7 +199,12 @@ class BTPlaybackService : MediaSessionService() {
     mediaSession
 
   override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
-    val notification = buildNotification(session) ?: return
+    val notification = try {
+      buildNotification(session)
+    } catch (e: Throwable) {
+      Log.w("BtPlayback", "notification build failed", e)
+      null
+    } ?: return
     if (startInForegroundRequired) {
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -248,7 +284,13 @@ class BTPlaybackService : MediaSessionService() {
   /** [itemsJson] is a JSON array of {id, uri, title, artist, durationMs}. */
   fun setQueue(itemsJson: String, startIndex: Int, startPositionMs: Double) {
     val p = player ?: return
-    val arr = JSONArray(itemsJson)
+    val arr = try {
+      JSONArray(itemsJson)
+    } catch (e: Throwable) {
+      Log.w("BtPlayback", "setQueue: malformed items JSON", e)
+      listener?.onMediaError("setQueue: malformed items JSON")
+      return
+    }
     val items = ArrayList<MediaItem>(arr.length())
     for (i in 0 until arr.length()) {
       val o = arr.getJSONObject(i)
@@ -258,7 +300,7 @@ class BTPlaybackService : MediaSessionService() {
         .build()
       items.add(
         MediaItem.Builder()
-          .setUri(o.getString("uri"))
+          .setUri(safeUri(o.getString("uri")))
           .setMediaId(o.optString("id", o.getString("uri")))
           .setMediaMetadata(meta)
           .build()
@@ -373,6 +415,20 @@ class BTPlaybackService : MediaSessionService() {
 
   // region internals
 
+  /**
+   * Filenames like `ANGATAFE (Clip officiel)(MP3_160K).mp3` must never reach
+   * Uri.parse unencoded. Scheme URIs (content://, file://, http…) pass through
+   * untouched; bare filesystem paths are encoded via Uri.fromFile.
+   */
+  private fun safeUri(raw: String): String {
+    return try {
+      if (raw.isEmpty() || raw.contains("://")) raw
+      else Uri.fromFile(java.io.File(raw)).toString()
+    } catch (_: Throwable) {
+      raw
+    }
+  }
+
   private fun applyCrossfade() {
     val p = player ?: return
     if (crossfadeMs <= 0 || !p.isPlaying) return
@@ -411,11 +467,17 @@ class BTPlaybackService : MediaSessionService() {
   }
 
   private fun emitState() {
-    listener?.onPlaybackState(getState())
+    try {
+      listener?.onPlaybackState(getState())
+    } catch (_: Throwable) {
+    }
   }
 
   private fun emitTrack() {
-    getCurrentTrack()?.let { listener?.onTrackChanged(it) }
+    try {
+      getCurrentTrack()?.let { listener?.onTrackChanged(it) }
+    } catch (_: Throwable) {
+    }
   }
 
   private fun notificationManager(): NotificationManager =
@@ -488,13 +550,76 @@ class BTPlaybackService : MediaSessionService() {
   companion object {
     const val CHANNEL_ID = "bt-player-playback"
     const val NOTIFICATION_ID = 0xB7B1
-    const val BT_PLAYER_SESSION_ID = "BtPlayerSession"
+    const val BT_PLAYER_SESSION_ID = "bt_player_core_session"
     const val TICK_MS = 250L
+
+    /**
+     * Module 2: 500 MB LRU media cache. Shared so the rolling offline pool
+     * can purge a video's cached stream segments when it is swept.
+     */
+    @Volatile
+    var sharedCache: androidx.media3.datasource.cache.Cache? = null
 
     @Volatile
     var instance: BTPlaybackService? = null
 
     @Volatile
     var listener: Listener? = null
+  }
+}
+
+
+/**
+ * Module 2 media routing: http(s) media goes through [CacheDataSource] so
+ * every streamed track lands in the 500 MB LRU cache for zero-data replay,
+ * while `content://` and `file://` sources use [DefaultDataSource] directly
+ * so local files are never copied into (and never evict) the cache.
+ */
+@UnstableApi
+internal class HybridMediaSourceFactory(
+  private val context: Context,
+  private val cache: androidx.media3.datasource.cache.Cache,
+) : MediaSource.Factory {
+  private val cachedFactory = ProgressiveMediaSource.Factory(
+    CacheDataSource.Factory()
+      .setCache(cache)
+      .setUpstreamDataSourceFactory(DefaultHttpDataSource.Factory())
+  )
+  private val localFactory = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+
+  override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+    val scheme = mediaItem.localConfiguration?.uri?.scheme?.lowercase()
+    return if (scheme == "http" || scheme == "https") {
+      cachedFactory.createMediaSource(mediaItem)
+    } else {
+      localFactory.createMediaSource(mediaItem)
+    }
+  }
+
+  override fun getSupportedTypes(): IntArray = intArrayOf(C.TYPE_OTHER)
+
+  // Fluent factory config is a no-op here: both delegate factories keep
+  // media3 defaults (no DRM, standard retry policy).
+  override fun setDrmSessionManagerProvider(p0: DrmSessionManagerProvider): MediaSource.Factory = this
+
+  override fun setLoadErrorHandlingPolicy(p0: LoadErrorHandlingPolicy): MediaSource.Factory = this
+
+  companion object {
+    /** VideoEngine entry point — shares the service's 500 MB cache when present. */
+    fun create(context: Context): HybridMediaSourceFactory {
+      val shared = synchronized(BTPlaybackService::class.java) {
+        BTPlaybackService.sharedCache ?: run {
+          val dir = java.io.File(context.cacheDir, "bt_media_cache")
+          val fresh = androidx.media3.datasource.cache.SimpleCache(
+            dir,
+            androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor(500L * 1024L * 1024L),
+            androidx.media3.database.StandaloneDatabaseProvider(context)
+          )
+          BTPlaybackService.sharedCache = fresh
+          fresh
+        }
+      }
+      return HybridMediaSourceFactory(context, shared)
+    }
   }
 }

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import { createMMKV } from 'react-native-mmkv';
+import type { ThemeId } from '../theme';
 
 const mmkv = createMMKV({ id: 'bt-player-settings' });
 
@@ -9,6 +10,8 @@ const mmkvStorage = {
   setItem: (name: string, value: string) => mmkv.set(name, value),
   removeItem: (name: string) => void mmkv.remove(name),
 };
+
+export type VizMode = 'full' | 'disc' | 'terrain' | 'ribbon';
 
 export type EQPresetId =
   | 'musungo'
@@ -32,6 +35,17 @@ export type SettingsState = {
   excludeCallRecordings: boolean;
   excludeStatus: boolean;
   autoScanOnLaunch: boolean;
+
+  favorites: Record<string, true>;
+
+  // connected accounts (Module 1)
+  youtubeConnected: boolean;
+  tiktokConnected: boolean;
+  feedWebSource: 'youtube' | 'tiktok' | null;
+
+  // rolling offline pool (Module 3)
+  poolDataMode: 'WIFI_AGGRESSIVE' | 'SMART_MOBILE' | 'WIFI_ONLY';
+  poolTargetSize: number; // 500 | 1000 | 2000 | 3000
   // dsp / eq
   activePreset: EQPresetId;
   customEq: number[]; // 10 gains, dB ±12
@@ -48,6 +62,10 @@ export type SettingsState = {
   ghostRememberPosition: boolean;
   // feed
   streamResolverUrl: string;
+  auddToken: string; // ENGINE 5: AudD API key for 1-tap IDENTIFY (empty = anonymous)
+  translateEnabled: boolean; // ENGINE 4: TRANSLATE → EN toggle on HUD / feed
+  subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
+  opensubKey: string; // ENGINE 4: OpenSubtitles Api-Key for auto .srt fetch
   feedTopic: string;
   prebufferCount: number; // default 2
   // vault
@@ -56,14 +74,19 @@ export type SettingsState = {
   autostartHintShown: boolean;
   batteryHintShown: boolean;
   // appearance
+  /** App skin — see THEMES in src/theme. Applied via full JS reload. */
+  theme: ThemeId;
   stageGyroTilt: boolean;
+  /** Adaptive Output engine — auto-tune DSP for the connected output. */
+  adaptiveSound: boolean;
   stageTerrain: boolean;
+  vizMode: VizMode; // §4 visualizer modes — full / disc / terrain / ribbon
   reduceTransparency: boolean;
 };
 
 export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
   // Musungo Signature — locked: exact 10-band curve, knobs Sub-Bass 40 / Widener 40.
-  musungo: [6, 4.5, 2, 0, -1, 1, 2.5, 3, 2, 1],
+  musungo: [5.5, 4.5, 2, -1.5, 0, 0, 2.5, 2.5, 4, 4],
   amapiano: [7, 5.5, 3, 1.5, 0, 0.5, 1, 1.5, 1, 0.5],
   deepSub: [8, 6, 3, 1, 0, -1, -1, 0, 0, 0],
   vocalStudy: [-3, -2, 0, 1.5, 3, 4, 3, 1.5, 0, -1],
@@ -74,7 +97,7 @@ export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
 };
 
 export const PRESET_KNOBS: Record<EQPresetId, { subBass: number; widener: number }> = {
-  musungo: { subBass: 40, widener: 40 },
+  musungo: { subBass: 45, widener: 40 },
   amapiano: { subBass: 60, widener: 30 },
   deepSub: { subBass: 80, widener: 10 },
   vocalStudy: { subBass: 20, widener: 50 },
@@ -88,6 +111,7 @@ export const EQ_LABELS = ['31Hz', '62Hz', '125Hz', '250Hz', '500Hz', '1kHz', '2k
 
 type SettingsActions = {
   set: <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => void;
+  toggleFavorite: (id: string) => void;
   applyPreset: (id: EQPresetId) => void;
   setCustomBand: (index: number, gain: number) => void;
 };
@@ -105,10 +129,18 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       excludeCallRecordings: true,
       excludeStatus: true,
       autoScanOnLaunch: true,
+      favorites: {},
+
+      youtubeConnected: false,
+      tiktokConnected: false,
+      feedWebSource: null,
+
+      poolDataMode: 'WIFI_AGGRESSIVE',
+      poolTargetSize: 3000,
 
       activePreset: 'musungo',
       customEq: [...DEFAULT_EQ.custom],
-      subBass: 40,
+      subBass: 45,
       widener: 40,
       preAmp: 0,
       nightCinema: false,
@@ -121,6 +153,10 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       ghostRememberPosition: true,
 
       streamResolverUrl: '',
+      auddToken: '',
+      translateEnabled: false,
+      subtitleTargetLang: 'en',
+      opensubKey: '',
       feedTopic: 'For You',
       prebufferCount: 2,
 
@@ -128,11 +164,21 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       autostartHintShown: false,
       batteryHintShown: false,
 
+      theme: 'orange',
       stageGyroTilt: true,
+      adaptiveSound: true,
       stageTerrain: true,
+      vizMode: 'full',
       reduceTransparency: false,
 
       set: (key, value) => set({ [key]: value } as Partial<SettingsState>),
+      toggleFavorite: (id) =>
+        set((st) => {
+          const favorites = { ...st.favorites };
+          if (favorites[id]) delete favorites[id];
+          else favorites[id] = true;
+          return { favorites };
+        }),
       applyPreset: (id) => {
         const knobs = PRESET_KNOBS[id];
         set({
@@ -153,7 +199,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       name: 'bt-settings',
       storage: createJSONStorage(() => mmkvStorage),
       partialize: (s) => {
-        const { set, applyPreset, setCustomBand, ...rest } = s;
+        const { set, applyPreset, setCustomBand, toggleFavorite, ...rest } = s;
         return rest;
       },
     }

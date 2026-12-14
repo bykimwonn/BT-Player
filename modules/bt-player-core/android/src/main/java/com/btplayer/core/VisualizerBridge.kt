@@ -1,7 +1,10 @@
 package com.btplayer.core
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.audiofx.Visualizer
+import androidx.core.content.ContextCompat
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -50,8 +53,20 @@ class VisualizerBridge private constructor(private val context: Context) {
   @Synchronized
   fun start(): Boolean {
     if (started) return true
+    // RECORD_AUDIO is required to attach the capture — check before touching
+    // the HAL so a denied grant can never crash the Stage screen.
+    val granted = ContextCompat.checkSelfPermission(
+      context, Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!granted) {
+      Log.w(TAG, "RECORD_AUDIO not granted — visualizer stays off")
+      listener?.onVisualizerError("RECORD_AUDIO permission not granted")
+      return false
+    }
+    // Session 0 = output mix, the only valid capture target for post-DSP FFT.
+    // Negative/unset ids are rejected outright.
     return try {
-      val viz = Visualizer(0) // session 0 = output mix (captured post-DSP)
+      val viz = Visualizer(0)
       val maxRate = Visualizer.getMaxCaptureRate().coerceAtMost(20000)
       viz.setDataCaptureListener(
         object : Visualizer.OnDataCaptureListener {
@@ -71,9 +86,12 @@ class VisualizerBridge private constructor(private val context: Context) {
       visualizer = viz
       started = true
       true
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
       Log.w(TAG, "Visualizer start failed", e)
-      listener?.onVisualizerError(e.message ?: "visualizer unavailable")
+      try {
+        listener?.onVisualizerError(e.message ?: "visualizer unavailable")
+      } catch (_: Throwable) {
+      }
       started = false
       false
     }
@@ -84,7 +102,7 @@ class VisualizerBridge private constructor(private val context: Context) {
     try {
       visualizer?.setEnabled(false)
       visualizer?.release()
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
     }
     visualizer = null
     started = false
@@ -94,6 +112,16 @@ class VisualizerBridge private constructor(private val context: Context) {
   val isStarted: Boolean get() = started
 
   private fun processFft(fft: ByteArray, samplingRate: Int) {
+    // Runs on the audio HAL callback thread — an escaping exception would kill
+    // the process, so the entire body is fenced.
+    try {
+      processFftInner(fft, samplingRate)
+    } catch (e: Throwable) {
+      Log.w(TAG, "FFT processing failed", e)
+    }
+  }
+
+  private fun processFftInner(fft: ByteArray, samplingRate: Int) {
     sampleRate = samplingRate
     // Android FFT layout: [0]=DC, [1]=Nyquist, then interleaved real/imag pairs.
     val usableBins = fftSize / 2
@@ -128,6 +156,9 @@ class VisualizerBridge private constructor(private val context: Context) {
         smoothed[bin] + (raw[bin] - smoothed[bin]) * RELEASE
       }
     }
-    listener?.onFft(smoothed.copyOf())
+    try {
+      listener?.onFft(smoothed.copyOf())
+    } catch (_: Throwable) {
+    }
   }
 }

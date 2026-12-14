@@ -7,6 +7,7 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { EqBands } from '../components/EqBands';
 import { RotaryKnob } from '../components/RotaryKnob';
 import { useSettings, DEFAULT_EQ, type EQPresetId } from '../stores/settingsStore';
+import { usePlayer } from '../stores/playerStore';
 import { btPlayer, type OutputDevice } from '../native/btPlayer';
 import { pushDspSettings } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
@@ -32,7 +33,11 @@ export default function DspScreen() {
     void btPlayer.getOutputDevice().then(setDevice).catch(() => {});
   }, []);
 
-  const eqGains = s.activePreset === 'custom' ? s.customEq : DEFAULT_EQ[s.activePreset];
+  // Corrupted persisted presets must never crash the render — pad to a full
+  // 10-band curve when the stored value is missing/short.
+  const rawGains = s.activePreset === 'custom' ? s.customEq : DEFAULT_EQ[s.activePreset];
+  const eqGains: number[] = Array.isArray(rawGains) && rawGains.length >= 10 ? rawGains : new Array(10).fill(0);
+  const sessionId = usePlayer((p) => p.audioSessionId);
 
   const applyEq = (index: number, gain: number) => {
     if (s.activePreset !== 'custom') {
@@ -81,7 +86,7 @@ export default function DspScreen() {
         {s.activePreset === 'musungo' ? (
           <Animated.View entering={FadeIn} style={styles.musungo}>
             <Ionicons name="flash" size={14} color={colors.accent} />
-            <Text style={styles.musungoText}>MUSUNGO DSP TUNED · SUB-BASS 40% · WIDENER 40%</Text>
+            <Text style={styles.musungoText}>MUSUNGO DSP TUNED · SUB-BASS 45% · WIDENER 40%</Text>
           </Animated.View>
         ) : null}
 
@@ -89,6 +94,14 @@ export default function DspScreen() {
           <View style={styles.deviceChip}>
             <Ionicons name="bluetooth" size={13} color={colors.cyan} />
             <Text style={styles.deviceText}>{device.name.toUpperCase()} CONNECTED</Text>
+          </View>
+        ) : null}
+
+        {/* §1 preview mode: no audio session yet — attach happens on playback. */}
+        {sessionId <= 0 ? (
+          <View style={styles.previewBanner}>
+            <Ionicons name="eye-outline" size={12} color={colors.cyan} />
+            <Text style={styles.previewText}>PREVIEW MODE — BINDS TO AUDIO PATH ON PLAYBACK START</Text>
           </View>
         ) : null}
 
@@ -247,6 +260,18 @@ const styles = StyleSheet.create({
     borderColor: colors.cyan,
   },
   deviceText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.cyan },
+  previewBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(0,229,255,0.07)',
+    borderWidth: 1,
+    borderColor: 'rgba(0,229,255,0.35)',
+  },
+  previewText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1.1, color: colors.cyan },
   panel: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,

@@ -1,84 +1,217 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Canvas, Fill, Group, Path, Shader, Skia, type SkPath } from '@shopify/react-native-skia';
-import { useDerivedValue, useSharedValue, useFrameCallback } from 'react-native-reanimated';
+import { Canvas, Fill, Group, Path, Skia, type SkPath } from '@shopify/react-native-skia';
 import { DeviceMotion } from 'expo-sensors';
-import { fftShared, BIN_COUNT, detectKick, getFft } from '../stores/fftStore';
+import { BIN_COUNT, detectKick, getFft } from '../stores/fftStore';
 import { useSettings } from '../stores/settingsStore';
 import { colors } from '../theme';
-import { discGlowEffect, ribbonFieldEffect } from './shaders';
 
-type Scene = { disc: SkPath; ribbon: SkPath; terrain: SkPath; vu: SkPath };
+/**
+ * Stage v2 — modern spectrum stage, zero Reanimated worklets.
+ *
+ * Every frame is built on the JS thread from the FFT ring buffer and handed
+ * to Skia as plain paths. The old implementation ran path builders and kick
+ * detection inside useFrameCallback/useDerivedValue on the UI runtime, which
+ * crashed with "[Worklets] Tried to synchronously call a Remote Function",
+ * and a string `rotate` in a Skia transform crashed with
+ * "Value is a string, expected a number" (saveCTM). Neither is possible now:
+ * no shared values, no derived values, no frame callbacks, and every number
+ * is funnelled through `n()`.
+ *
+ * Layers by vizMode:
+ *   full     → rounded spectrum bars + reflection + flowing glow ribbon
+ *   disc     → pulsing concentric rings (bass/mid/treble energy) — replaces
+ *              the old 3D spoke disc with a clean, modern ring pulse
+ *   terrain  → horizontal line-grid displaced by the spectrum
+ *   ribbon   → the flowing ribbon only
+ */
 
-const SEGMENTS = 64;
+const BAR_COUNT = 56;
+const FPS_INTERVAL = 1000 / 30;
+
+/** Coerce anything from persisted state / events into a finite number. */
+function n(v: unknown): number {
+  const x = Number(v);
+  return Number.isFinite(x) ? x : 0;
+}
 
 function avgRange(fft: Float32Array, from: number, to: number): number {
   let s = 0;
-  let n = 0;
-  for (let i = from; i < to && i < fft.length; i++) {
-    s += fft[i];
-    n++;
+  let cnt = 0;
+  const hi = Math.min(to, fft.length);
+  for (let i = from; i < hi; i++) {
+    s += n(fft[i]);
+    cnt++;
   }
-  return n ? s / n / 255 : 0;
+  return cnt ? s / cnt / 255 : 0;
 }
 
-/**
- * Full-screen 3D Stage — kinetic disc (BPM-adaptive rotation, kick pulse),
- * FFT Z-displaced terrain mesh, mirrored centre ribbon, VU columns.
- * One Skia surface at 60 fps with optional gyro tilt.
- */
+/** Smoothed spectrum curve as a filled + stroked ribbon path. */
+function buildRibbon(w: number, h: number, fft: Float32Array, t: number, energy: number): SkPath {
+  const ribY = h * 0.46;
+  const ribH = h * 0.13 * (0.75 + energy * 0.5);
+  const steps = 48;
+  const p = Skia.PathBuilder.Make();
+  p.moveTo(0, ribY);
+  for (let i = 0; i <= steps; i++) {
+    const u = i / steps;
+    const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT))]) / 255;
+    const wob = Math.sin(u * 9 + t * 0.0032) * ribH * 0.22;
+    p.lineTo(u * w, ribY - bin * ribH - wob);
+  }
+  for (let i = steps; i >= 0; i--) {
+    const u = i / steps;
+    const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT))]) / 255;
+    const wob = Math.sin(u * 9 + t * 0.0032) * ribH * 0.22;
+    p.lineTo(u * w, ribY + bin * ribH + wob);
+  }
+  p.close();
+  return p.build();
+}
+
+/** Rounded-top spectrum bars along the bottom, plus a soft reflection. */
+function buildBars(w: number, h: number, fft: Float32Array, pulse: number): SkPath {
+  const p = Skia.PathBuilder.Make();
+  const bottom = h * 0.985;
+  const maxH = h * 0.42 * (1 + pulse * 0.08);
+  const slot = w / BAR_COUNT;
+  const bw = slot * 0.62;
+  const r = Math.min(bw / 2, 6);
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const u = i / BAR_COUNT;
+    // Log-ish weighting: bass bins get visual room, highs stay readable.
+    const idx = Math.floor(Math.pow(u, 1.35) * (BIN_COUNT - 1));
+    const v = Math.min(1, n(fft[idx]) / 255);
+    const bh = Math.max(3, v * maxH);
+    const x = i * slot + (slot - bw) / 2;
+    const y = bottom - bh;
+    // Rounded-top bar: rect body + semicircle cap.
+    p.addRect({ x, y: y + r, width: bw, height: Math.max(1, bh - r) });
+    p.addCircle(x + bw / 2, y + r, r);
+    // Reflection (faint, half height).
+    const rh = bh * 0.35;
+    p.addRect({ x, y: bottom + 4, width: bw, height: rh });
+  }
+  return p.build();
+}
+
+/** Perspective line-grid displaced upward by the spectrum (terrain mode). */
+function buildGrid(w: number, h: number, fft: Float32Array, pulse: number): SkPath {
+  const p = Skia.PathBuilder.Make();
+  const rows = 12;
+  const top = h * 0.30;
+  const bottom = h * 0.96;
+  for (let r = 0; r < rows; r++) {
+    const u = r / (rows - 1);
+    const perspective = 0.3 + u * u * 0.7;
+    const baseY = top + (bottom - top) * u;
+    const cols = 32;
+    p.moveTo(0, baseY);
+    for (let c = 0; c <= cols; c++) {
+      const x = (c / cols) * w;
+      const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor((c / cols) * BIN_COUNT))]) / 255;
+      const y = baseY - bin * 52 * perspective * (1 + pulse * 0.5);
+      p.lineTo(x, y);
+    }
+  }
+  return p.build();
+}
+
+/** Concentric pulsing rings — modern replacement for the old 3D disc. */
+function buildRings(w: number, h: number, bass: number, mid: number, treble: number): SkPath {
+  const p = Skia.PathBuilder.Make();
+  const cx = w / 2;
+  const cy = h * 0.44;
+  const R = Math.min(w, h) * 0.2;
+  p.addCircle(cx, cy, R * (0.55 + bass * 0.35));
+  p.addCircle(cx, cy, R * (0.95 + mid * 0.3));
+  p.addCircle(cx, cy, R * (1.35 + treble * 0.25));
+  p.addCircle(cx, cy, R * 1.75);
+  return p.build();
+}
+
+type Frame = {
+  bars: SkPath;
+  ribbon: SkPath;
+  grid: SkPath;
+  rings: SkPath;
+  energy: number;
+  bass: number;
+  pulse: number;
+};
+
+const EMPTY: Frame = {
+  bars: Skia.PathBuilder.Make().build(),
+  ribbon: Skia.PathBuilder.Make().build(),
+  grid: Skia.PathBuilder.Make().build(),
+  rings: Skia.PathBuilder.Make().build(),
+  energy: 0,
+  bass: 0,
+  pulse: 0,
+};
+
 export function StageVisualizer({ active = true }: { active?: boolean }) {
   const terrainOn = useSettings((s) => s.stageTerrain);
   const gyroOn = useSettings((s) => s.stageGyroTilt);
+  const mode = useSettings((s) => s.vizMode);
+  const showBars = mode === 'full';
+  const showRibbon = mode === 'full' || mode === 'ribbon';
+  const showGrid = terrainOn && (mode === 'full' || mode === 'terrain');
+  const showRings = mode === 'disc';
 
+  const [frame, setFrame] = useState<Frame>(EMPTY);
+  const [tilt, setTilt] = useState({ x: 0, y: 0 });
   const activeRef = useRef(active);
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
-  const size = useSharedValue({ width: 1, height: 1 });
-  const angle = useSharedValue(0);
-  const pulse = useSharedValue(0);
-  const time = useSharedValue(0);
-  const rpm = useSharedValue(((33.333 / 60) * Math.PI * 2) / 1000); // rad/ms — 33⅓ RPM idle
-  const tiltX = useSharedValue(0);
-  const tiltY = useSharedValue(0);
-
-  // — kicks → adaptive BPM → disc speed —
+  // — 30 fps JS render loop: build paths from the FFT ring buffer —
   useEffect(() => {
     if (!active) return;
-    const kickTimes: number[] = [];
-    let smoothedBpm = 0;
-    const id = setInterval(() => {
-      if (detectKick(getFft())) {
-        const now = Date.now();
-        const last = kickTimes[kickTimes.length - 1];
-        if (!last || now - last > 250) kickTimes.push(now);
-        if (kickTimes.length > 17) kickTimes.shift();
-        if (kickTimes.length >= 6) {
-          const intervals: number[] = [];
-          for (let i = 1; i < kickTimes.length; i++) intervals.push(kickTimes[i] - kickTimes[i - 1]);
-          intervals.sort((a, b) => a - b);
-          const median = intervals[Math.floor(intervals.length / 2)];
-          let bpm = 60000 / median;
-          while (bpm < 70) bpm *= 2;
-          while (bpm > 180) bpm /= 2;
-          smoothedBpm = smoothedBpm === 0 ? bpm : smoothedBpm * 0.8 + bpm * 0.2;
-          rpm.value = ((smoothedBpm / 60) * Math.PI * 2) / 60000;
-        }
-      }
-    }, 60);
-    return () => {
-      clearInterval(id);
-      rpm.value = (((33.333 / 60) * Math.PI * 2) / 1000);
+    let raf = 0;
+    let last = 0;
+    let pulseUntil = 0;
+    const tick = (t: number) => {
+      raf = requestAnimationFrame(tick);
+      if (t - last < FPS_INTERVAL) return;
+      last = t;
+      if (!activeRef.current) return;
+      const fft = getFft();
+      const w = n(sizeRef.current.width) || 1;
+      const h = n(sizeRef.current.height) || 1;
+      const bass = avgRange(fft, 0, 6);
+      const mid = avgRange(fft, 12, 36);
+      const energy = avgRange(fft, 0, BIN_COUNT);
+      if (detectKick(fft)) pulseUntil = t + 140;
+      const pulseNow = t < pulseUntil ? 1 - (pulseUntil - t) / 140 : 0;
+      setFrame({
+        bars: showBars ? buildBars(w, h, fft, pulseNow) : EMPTY.bars,
+        ribbon: showRibbon ? buildRibbon(w, h, fft, t, energy) : EMPTY.ribbon,
+        grid: showGrid ? buildGrid(w, h, fft, pulseNow) : EMPTY.grid,
+        rings: showRings ? buildRings(w, h, bass, mid, energy) : EMPTY.rings,
+        energy,
+        bass,
+        pulse: pulseNow,
+      });
     };
-  }, [active, rpm]);
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, showBars, showRibbon, showGrid, showRings]);
 
-  // — gyro tilt —
+  // — layout size (numbers only) —
+  const sizeRef = useRef({ width: 1, height: 1 });
+  const onLayout = (e: { nativeEvent: { layout: { width: number; height: number } } }) => {
+    const w = n(e.nativeEvent.layout.width);
+    const h = n(e.nativeEvent.layout.height);
+    if (w > 0 && h > 0) sizeRef.current = { width: w, height: h };
+  };
+
+  // — gyro tilt → plain RN view transform (RN accepts rotate strings; Skia does not) —
   useEffect(() => {
     if (!gyroOn || !active) {
-      tiltX.value = 0;
-      tiltY.value = 0;
+      setTilt({ x: 0, y: 0 });
       return;
     }
     let sub: { remove: () => void } | null = null;
@@ -87,12 +220,14 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
       try {
         const ok = await DeviceMotion.isAvailableAsync();
         if (!ok || !alive) return;
-        DeviceMotion.setUpdateInterval(40);
+        DeviceMotion.setUpdateInterval(80);
         sub = DeviceMotion.addListener((m) => {
-          const gamma = m.rotation?.gamma ?? 0;
-          const beta = m.rotation?.beta ?? 0;
-          tiltX.value = Math.max(-1, Math.min(1, gamma / (Math.PI / 3)));
-          tiltY.value = Math.max(-1, Math.min(1, (beta - Math.PI / 2) / (Math.PI / 4)));
+          const gamma = n(m.rotation?.gamma);
+          const beta = n(m.rotation?.beta);
+          setTilt({
+            x: Math.max(-8, Math.min(8, (gamma / (Math.PI / 3)) * 8)),
+            y: Math.max(-6, Math.min(6, ((beta - Math.PI / 2) / (Math.PI / 4)) * 6)),
+          });
         });
       } catch {
         /* no sensors — static stage */
@@ -102,141 +237,60 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
       alive = false;
       sub?.remove();
     };
-  }, [gyroOn, active, tiltX, tiltY]);
+  }, [gyroOn, active]);
 
-  // — 60 fps loop: rotation, pulse decay, kick transient —
-  useFrameCallback((frame) => {
-    if (!activeRef.current) return;
-    const dt = frame.timeSincePreviousFrame ?? 16;
-    time.value += dt;
-    angle.value += rpm.value * dt;
-    pulse.value *= Math.pow(0.92, dt / 16);
-    if (detectKick(fftShared.value)) pulse.value = 1;
-  });
-
-  const uniforms = useDerivedValue(() => {
-    const fft = fftShared.value;
-    return {
-      u_resolution: [size.value.width, size.value.height],
-      u_bass: avgRange(fft, 0, 6),
-      u_mid: avgRange(fft, 12, 36),
-      u_energy: avgRange(fft, 0, BIN_COUNT),
-      u_time: time.value,
-    };
-  });
-
-  const scene = useDerivedValue<Scene>(() => {
-    const fft = fftShared.value;
-    const w = size.value.width;
-    const h = size.value.height;
-    const a = angle.value;
-    const p = pulse.value;
-    const cx = w / 2;
-    const cy = h * 0.4;
-    const R = Math.min(w, h) * 0.26 * (1 + p * 0.05);
-
-    // disc — rim, rings, 64 spectrum spokes
-    const disc = Skia.PathBuilder.Make();
-    disc.addCircle(cx, cy, R);
-    disc.addCircle(cx, cy, R * 0.55);
-    disc.addCircle(cx, cy, R * 0.2);
-    for (let i = 0; i < SEGMENTS; i++) {
-      const bin = fft[i] / 255;
-      const base = a + (i / SEGMENTS) * Math.PI * 2;
-      const r0 = R * 0.58;
-      const r1 = r0 + bin * R * 0.48 + p * 4;
-      disc.moveTo(cx + Math.cos(base) * r0, cy + Math.sin(base) * r0);
-      disc.lineTo(cx + Math.cos(base) * r1, cy + Math.sin(base) * r1);
-    }
-
-    // ribbon — mirrored spectrum band
-    const ribbon = Skia.PathBuilder.Make();
-    const ribY = h * 0.74;
-    const ribH = h * 0.1;
-    const steps = 48;
-    ribbon.moveTo(0, ribY);
-    for (let i = 0; i <= steps; i++) {
-      const x = (i / steps) * w;
-      const bin = fft[Math.min(BIN_COUNT - 1, Math.floor((i / steps) * BIN_COUNT))] / 255;
-      const wob = Math.sin(i * 0.6 + time.value * 0.004) * ribH * 0.15;
-      ribbon.lineTo(x, ribY - bin * ribH - wob);
-    }
-    for (let i = steps; i >= 0; i--) {
-      const x = (i / steps) * w;
-      const bin = fft[Math.min(BIN_COUNT - 1, Math.floor((i / steps) * BIN_COUNT))] / 255;
-      const wob = Math.sin(i * 0.6 + time.value * 0.004) * ribH * 0.15;
-      ribbon.lineTo(x, ribY + bin * ribH + wob);
-    }
-    ribbon.close();
-
-    // terrain — perspective rows with FFT Z displacement
-    const terrain = Skia.PathBuilder.Make();
-    const rows = 14;
-    const top = h * 0.52;
-    const bottom = h * 0.98;
-    for (let r = 0; r < rows; r++) {
-      const t = r / (rows - 1);
-      const perspective = 0.25 + t * t * 0.75;
-      const baseY = top + (bottom - top) * t;
-      const cols = 32;
-      for (let c = 0; c <= cols; c++) {
-        const x = (c / cols) * w;
-        const bin = fft[Math.min(BIN_COUNT - 1, Math.floor((c / cols) * BIN_COUNT))] / 255;
-        const z = bin * 46 * perspective * (1 + p * 0.6);
-        const y = baseY - z;
-        if (c === 0) terrain.moveTo(x, y);
-        else terrain.lineTo(x, y);
-      }
-    }
-
-    // VU columns — 14 segments per side
-    const vu = Skia.PathBuilder.Make();
-    const segH = h * 0.03;
-    const lit = Math.round(avgRange(fft, 0, BIN_COUNT) * 14);
-    for (let s = 0; s < lit && s < 14; s++) {
-      const y = h * 0.62 - s * segH;
-      vu.addRect({ x: 14, y, width: 8, height: segH - 3 });
-      vu.addRect({ x: w - 22, y, width: 8, height: segH - 3 });
-    }
-
-    return { disc: disc.build(), ribbon: ribbon.build(), terrain: terrain.build(), vu: vu.build() };
-  });
-
-  const discPath = useDerivedValue(() => scene.value.disc);
-  const ribbonPath = useDerivedValue(() => scene.value.ribbon);
-  const terrainPath = useDerivedValue(() => scene.value.terrain);
-  const vuPath = useDerivedValue(() => scene.value.vu);
-
-  const tiltTransform = useDerivedValue(() => [
-    { translateX: tiltX.value * 18 },
-    { translateY: tiltY.value * 12 },
-    { rotate: `${tiltX.value * 3}deg` },
-  ]);
+  const glowOpacity = Math.min(0.5, 0.12 + frame.energy * 0.6 + frame.pulse * 0.15);
 
   return (
-    <View style={StyleSheet.absoluteFill} pointerEvents="none">
-      <Canvas style={StyleSheet.absoluteFill} onSize={size}>
-        <Fill color={colors.bg} />
-        {discGlowEffect ? (
-          <Fill>
-            <Shader source={discGlowEffect} uniforms={uniforms as never} />
-          </Fill>
-        ) : null}
-        <Group transform={tiltTransform as never}>
-          {ribbonFieldEffect ? (
-            <Fill>
-              <Shader source={ribbonFieldEffect} uniforms={uniforms as never} />
-            </Fill>
+    <View
+      style={StyleSheet.absoluteFill}
+      pointerEvents="none"
+      onLayout={onLayout}
+    >
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            transform: [
+              { perspective: 900 },
+              { rotateY: `${tilt.x}deg` },
+              { rotateX: `${tilt.y}deg` },
+            ],
+          },
+        ]}
+      >
+        <Canvas style={StyleSheet.absoluteFill}>
+          <Fill color={colors.bg} />
+          {/* soft accent glow behind the active layers */}
+          <Path
+            path={frame.ribbon}
+            style="fill"
+            color={colors.accent}
+            opacity={glowOpacity * 0.35}
+          />
+          {showGrid ? (
+            <Path path={frame.grid} style="stroke" strokeWidth={1.2} color={colors.cyan} opacity={0.35} />
           ) : null}
-          {terrainOn ? (
-            <Path path={terrainPath as never} style="stroke" strokeWidth={1.2} color={colors.cyan} opacity={0.3} />
+          {showRings ? (
+            <Group>
+              <Path path={frame.rings} style="stroke" strokeWidth={5} color={colors.accent} opacity={0.14} />
+              <Path path={frame.rings} style="stroke" strokeWidth={1.8} color={colors.accent} opacity={0.9} />
+            </Group>
           ) : null}
-          <Path path={ribbonPath as never} style="fill" color={colors.cyan} opacity={0.16} />
-          <Path path={ribbonPath as never} style="stroke" strokeWidth={1.4} color={colors.cyan} opacity={0.9} />
-          <Path path={discPath as never} style="stroke" strokeWidth={1.6} color={colors.accent} opacity={0.95} />
-          <Path path={vuPath as never} style="fill" color={colors.accent} opacity={0.85} />
-        </Group>
-      </Canvas>
+          {showBars ? (
+            <Group>
+              <Path path={frame.bars} style="fill" color={colors.accent} opacity={0.16} />
+              <Path path={frame.bars} style="fill" color={colors.accent} opacity={0.85} />
+            </Group>
+          ) : null}
+          {showRibbon ? (
+            <Group>
+              <Path path={frame.ribbon} style="stroke" strokeWidth={5} color={colors.cyan} opacity={0.14} />
+              <Path path={frame.ribbon} style="stroke" strokeWidth={1.8} color={colors.cyan} opacity={0.9} />
+            </Group>
+          ) : null}
+        </Canvas>
+      </View>
     </View>
   );
 }

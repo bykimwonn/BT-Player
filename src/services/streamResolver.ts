@@ -19,6 +19,33 @@ type ResolverResponse = {
  * asks it for the topic's stream; otherwise (or on failure) the WebView /
  * YouTube-embed fallback route is used — signalled via `resolverOk=false`.
  */
+/** Silent topic fetch — returns items without touching the feed store. */
+export async function fetchTopic(topic: string): Promise<FeedItem[]> {
+  const base = useSettings.getState().streamResolverUrl.trim();
+  if (!base) return [];
+  try {
+    const url = `${base.replace(/\/$/, '')}/feed?topic=${encodeURIComponent(topic)}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) throw new Error(`resolver ${res.status}`);
+    const data = (await res.json()) as ResolverResponse;
+    if (!Array.isArray(data.items)) throw new Error('bad payload');
+    return data.items.map((it, i) => ({
+      id: it.id || `${topic}-${i}`,
+      uri: it.url,
+      title: it.title ?? 'Untitled',
+      creator: it.creator ?? 'Unknown',
+      topic: it.topic ?? topic,
+      durationMs: it.durationMs ?? 0,
+      posterUri: it.poster,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function resolveFeed(topic: string): Promise<FeedItem[]> {
   const base = useSettings.getState().streamResolverUrl.trim();
   const store = useFeed.getState();
@@ -31,24 +58,8 @@ export async function resolveFeed(topic: string): Promise<FeedItem[]> {
   }
 
   try {
-    const url = `${base.replace(/\/$/, '')}/feed?topic=${encodeURIComponent(topic)}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-    if (!res.ok) throw new Error(`resolver ${res.status}`);
-    const data = (await res.json()) as ResolverResponse;
-    if (!Array.isArray(data.items)) throw new Error('bad payload');
-
-    const items: FeedItem[] = data.items.map((it, i) => ({
-      id: it.id || `${topic}-${i}`,
-      uri: it.url,
-      title: it.title ?? 'Untitled',
-      creator: it.creator ?? 'Unknown',
-      topic: it.topic ?? topic,
-      durationMs: it.durationMs ?? 0,
-      posterUri: it.poster,
-    }));
+    const items = await fetchTopic(topic);
+    if (items.length === 0) throw new Error('empty feed');
     store.setResolverOk(true);
     store.setItems(items);
     return items;
