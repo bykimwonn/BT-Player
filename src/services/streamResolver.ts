@@ -22,6 +22,7 @@ type ResolverResponse = {
  */
 const searchCache = new Map<string, { at: number; items: FeedItem[] }>();
 const SEARCH_TTL_MS = 90_000;
+const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
 
 function decodeText(s: string): string {
   return s.replace(/\\u0026/g, '&').replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();
@@ -31,6 +32,79 @@ function durMs(s: string): number {
   const parts = s.split(':').map((p) => Number(p));
   if (parts.length === 0 || parts.some((n) => Number.isNaN(n))) return 0;
   return parts.reduce((acc, n) => acc * 60 + n, 0) * 1000;
+}
+
+function rendererText(value: unknown): string {
+  if (typeof value === 'string') return decodeText(value);
+  if (!value || typeof value !== 'object') return '';
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.simpleText === 'string') return decodeText(obj.simpleText);
+  if (typeof obj.content === 'string') return decodeText(obj.content);
+  if (Array.isArray(obj.runs)) {
+    return obj.runs
+      .map((run) => rendererText((run as Record<string, unknown>).text))
+      .join('');
+  }
+  return '';
+}
+
+/** Parse YouTube's nested InnerTube search JSON without depending on renderer paths. */
+async function fetchInnerTubeSearch(q: string, topic: string): Promise<FeedItem[]> {
+  const body = JSON.stringify({
+    context: {
+      client: {
+        clientName: 'WEB',
+        clientVersion: '2.20241202.07.00',
+        hl: 'en',
+        gl: 'US',
+      },
+    },
+    query: q,
+  });
+  const response = await btPlayer.webPost(
+    `https://www.youtube.com/youtubei/v1/search?key=${YT_WEB_KEY}&prettyPrint=false`,
+    body
+  );
+  if (!response) return [];
+  let root: unknown;
+  try {
+    root = JSON.parse(response);
+  } catch {
+    return [];
+  }
+
+  const items: FeedItem[] = [];
+  const seen = new Set<string>();
+  const visit = (node: unknown, depth = 0): void => {
+    if (depth > 30 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const id = typeof obj.videoId === 'string' ? obj.videoId : '';
+    if (/^[\w-]{11}$/.test(id) && !seen.has(id)) {
+      const title = rendererText(obj.title ?? obj.headline) || id;
+      const creator = rendererText(obj.ownerText ?? obj.shortBylineText ?? obj.longBylineText) || 'Unknown';
+      const length = rendererText(obj.lengthText);
+      const thumbnailContainer = obj.thumbnail as Record<string, unknown> | undefined;
+      const thumbs = (thumbnailContainer?.thumbnails ?? []) as Record<string, unknown>[];
+      const thumb = thumbs.length > 0 ? String(thumbs[thumbs.length - 1].url ?? '') : '';
+      seen.add(id);
+      items.push({
+        id,
+        uri: `https://www.youtube.com/watch?v=${id}`,
+        title,
+        creator,
+        topic,
+        durationMs: length ? durMs(length) : 0,
+        posterUri: thumb || `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      });
+    }
+    for (const value of Object.values(obj)) visit(value, depth + 1);
+  };
+  visit(root);
+  return items.slice(0, 30);
 }
 
 /**
@@ -43,6 +117,18 @@ export async function fetchSearchFeed(topic: string): Promise<FeedItem[]> {
   const q = topic === 'For You' ? 'music mix' : `${topic} mix`;
   const cached = searchCache.get(q);
   if (cached && Date.now() - cached.at < SEARCH_TTL_MS) return cached.items;
+
+  // InnerTube JSON is substantially more stable than scraping YouTube's
+  // server-rendered HTML. Keep HTML parsing below as a compatibility fallback.
+  try {
+    const apiItems = await fetchInnerTubeSearch(q, topic);
+    if (apiItems.length > 0) {
+      searchCache.set(q, { at: Date.now(), items: apiItems });
+      return apiItems;
+    }
+  } catch {
+    /* try the HTML endpoint next */
+  }
 
   const html = await btPlayer.webFetch(
     `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&hl=en`
@@ -125,7 +211,6 @@ export async function fetchSearchFeed(topic: string): Promise<FeedItem[]> {
 // stream URLs. Tried in order: ANDROID → IOS → watch-page regex fallback.
 const streamUrlCache = new Map<string, { url: string; at: number }>();
 const STREAM_TTL_MS = 30 * 60_000;
-const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
 
 function pickMuxedUrl(data: Record<string, unknown>): string | null {
   const sd = (data.streamingData ?? {}) as Record<string, unknown>;
@@ -236,11 +321,15 @@ export async function fetchTopic(topic: string): Promise<FeedItem[]> {
     const url = `${base.replace(/\/$/, '')}/feed?topic=${encodeURIComponent(topic)}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
+    let res: Response;
+    try {
+      res = await fetch(url, { signal: controller.signal });
+    } finally {
+      clearTimeout(timeout);
+    }
     if (!res.ok) throw new Error(`resolver ${res.status}`);
     const data = (await res.json()) as ResolverResponse;
-    if (!Array.isArray(data.items)) throw new Error('bad payload');
+    if (!Array.isArray(data.items) || data.items.length === 0) throw new Error('empty resolver payload');
     return data.items.map((it, i) => ({
       id: it.id || `${topic}-${i}`,
       uri: it.url,
@@ -251,7 +340,8 @@ export async function fetchTopic(topic: string): Promise<FeedItem[]> {
       posterUri: it.poster,
     }));
   } catch {
-    return [];
+    // The optional remote resolver must never disable the built-in feed.
+    return fetchSearchFeed(topic);
   }
 }
 

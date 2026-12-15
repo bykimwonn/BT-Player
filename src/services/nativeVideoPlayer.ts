@@ -52,6 +52,14 @@ export function createTheaterPlayer(
 
   const sub = btPlayer.onVideoState((e) => {
     if (closed) return;
+    if (e.type === 'videoSize') {
+      emit('videoSizeChange', {
+        width: e.width ?? 0,
+        height: e.height ?? 0,
+        rotationDegrees: e.rotationDegrees ?? 0,
+      });
+      return;
+    }
     if (e.type === 'error') {
       emit('statusChange', { status: 'error' });
       return;

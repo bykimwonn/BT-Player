@@ -126,12 +126,14 @@ export function FeedScreen() {
   const runRefillCycle = async () => {
     if (refillBusyRef.current || poolDataMode === 'WIFI_ONLY') return;
     refillBusyRef.current = true;
+    let refillTopic = '—';
     try {
       const st = JSON.parse((await btPlayer.poolStatus()) || '{}') as PoolStats;
       if ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0) return;
       if ((st.ready ?? 0) >= (st.target ?? 3000)) return;
       const chips = [...TOPICS, ...customTopics];
       const t = chips[topicCycleRef.current % chips.length];
+      refillTopic = t;
       topicCycleRef.current++;
       const items = await fetchTopic(t);
       let resolveOk = 0;
@@ -174,10 +176,21 @@ export function FeedScreen() {
           resolveFail,
           added: cands.length,
           topic: t,
+          error: items.length === 0 ? 'No search results returned' : undefined,
         })
       );
-    } catch {
-      /* diagnostics only — never disturb the feed */
+    } catch (error) {
+      void btPlayer.poolNote(
+        JSON.stringify({
+          fetchAt: Date.now(),
+          fetched: 0,
+          resolveOk: 0,
+          resolveFail: 0,
+          added: 0,
+          topic: refillTopic,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
     } finally {
       refillBusyRef.current = false;
     }
@@ -775,9 +788,11 @@ function refillNoteLabel(note?: string): string {
       resolveFail?: number;
       added?: number;
       topic?: string;
+      error?: string;
     };
     const total = (n.resolveOk ?? 0) + (n.resolveFail ?? 0);
-    return ` · ${n.topic ?? ''}: ${n.fetched ?? 0} found → ${n.added ?? 0} added (url ${n.resolveOk ?? 0}/${total})`;
+    const summary = ` · ${n.topic ?? ''}: ${n.fetched ?? 0} found → ${n.added ?? 0} added (url ${n.resolveOk ?? 0}/${total})`;
+    return n.error ? `${summary} · ${n.error}` : summary;
   } catch {
     return '';
   }

@@ -45,6 +45,16 @@ object VideoEngine {
       override fun onIsPlayingChanged(isPlaying: Boolean) = emitState()
       override fun onPlaybackStateChanged(state: Int) = emitState()
       override fun onTracksChanged(tracks: Tracks) = emitState()
+      override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+        listener?.invoke(
+          mapOf(
+            "type" to "videoSize",
+            "rotationDegrees" to videoSize.unappliedRotationDegrees,
+            "width" to videoSize.width,
+            "height" to videoSize.height
+          )
+        )
+      }
       override fun onPlayerError(error: PlaybackException) {
         listener?.invoke(
           mapOf(
