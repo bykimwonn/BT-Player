@@ -37,7 +37,13 @@ between `expo-gl` and React Native views that costs frames on budget hardware
 and lets FFT uniforms update without re-rendering React. `expo-gl` and `three`
 remain installed but are intentionally unused by the visualizer.
 
-### Audio pipeline
+### Offline Vault downloads
+
+The Vault is integrated into the existing `bt-player-core` native module; it does not replace the Expo app or other playback features. Room now owns the existing `rolling_feed_pool.db` schema, with a 1→2 migration that preserves saved rows and adds progress/error fields. A Room DAO provides the unique media-key queue and statistics; OkHttp performs one-at-a-time downloads through a unique WorkManager job with transient-error backoff and interrupted-row recovery.
+
+Offline downloads require a configured HTTPS Stream resolver. Its `/feed?topic=...` response uses `{ items: [{ id, url, title, creator, topic, durationMs }] }`; `url` must be an authorized direct HTTPS `.mp4` URL. The app rejects YouTube watch/player URLs and `googlevideo` hosts, checks the response content type and MP4 `ftyp` signature before marking the item READY, and never scrapes or extracts YouTube streams for the Vault. Configure this under **Settings → Stream resolver URL**. Without a resolver that supplies direct MP4 URLs, the online YouTube/WebView feed still works, but the Vault will not download its items.
+
+## Audio pipeline
 
 - **Music / Ghost Mode** → `BTPlaybackService` (Media3 ExoPlayer in a
   `mediaPlayback` foreground service, `stopWithTask=false`). DSP attaches to the

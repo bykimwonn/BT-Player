@@ -3,31 +3,25 @@ package com.btplayer.core
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.btplayer.core.offline.data.OfflineVaultDatabase
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Environment
 import android.os.StatFs
 import android.util.Log
-import androidx.work.BackoffPolicy
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import androidx.work.CoroutineWorker
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.btplayer.core.offline.workers.DownloadScheduler
+import com.btplayer.core.offline.workers.DownloadWorker
+import com.btplayer.core.offline.engine.MediaDownloadException
+import com.btplayer.core.offline.engine.DownloadManager
+import com.btplayer.core.offline.engine.MediaDownloader
 import java.io.File
-import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.TimeUnit
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,9 +33,9 @@ import org.json.JSONObject
  * - SQLite index `rolling_feed_pool` with video_id PK (no duplicate downloads),
  *   sequential feed_index, status lifecycle
  *   QUEUED → DOWNLOADING → UNWATCHED_READY → WATCHED_BUFFER → PURGED.
- * - Look-ahead prefetch worker (max 3 concurrent) under WorkManager network
- *   constraints, exact "10 videos ahead" auto-delete sweep, pin protection,
- *   2.0 GB free-storage guardrail, and automatic refill on connectivity.
+ * - Room-managed queue plus a sequential WorkManager downloader, exact
+ *   "10 videos ahead" auto-delete sweep, pin protection, 2.0 GB free-storage
+ *   guardrail, and automatic refill on connectivity.
  */
 object RollingPool {
   private const val TAG = "RollingPool"
@@ -65,7 +59,7 @@ object RollingPool {
 
   private lateinit var appContext: Context
   private lateinit var prefs: SharedPreferences
-  private var db: PoolDb? = null
+  private var roomDb: OfflineVaultDatabase? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
   // region lifecycle
@@ -74,7 +68,10 @@ object RollingPool {
     if (::appContext.isInitialized) return
     appContext = context.applicationContext
     prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    db = PoolDb(appContext)
+    roomDb = OfflineVaultDatabase.get(appContext)
+    // Touch Room's database now so schema validation/migrations happen before
+    // WorkManager starts claiming queued rows.
+    roomDb?.openHelper?.writableDatabase
     registerNetworkCallback()
     scheduleRefill()
     scheduleBackground()
@@ -90,16 +87,12 @@ object RollingPool {
   private fun scheduleBackground() {
     try {
       val mode = dataMode()
-      if (mode == "WIFI_ONLY_OFFLINE_ONLY") return
+      if (mode == "WIFI_ONLY_OFFLINE_ONLY") {
+        DownloadScheduler.cancelPeriodic(appContext, "pool_periodic")
+        return
+      }
       val networkType = if (mode == "WIFI_ONLY") NetworkType.UNMETERED else NetworkType.CONNECTED
-      val constraints = Constraints.Builder()
-        .setRequiredNetworkType(networkType)
-        .build()
-      val request = PeriodicWorkRequestBuilder<PoolRefillWorker>(6, TimeUnit.HOURS)
-        .setConstraints(constraints)
-        .build()
-      WorkManager.getInstance(appContext)
-        .enqueueUniquePeriodicWork("pool_periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
+      DownloadScheduler.schedulePeriodic(appContext, "pool_periodic", networkType)
     } catch (t: Throwable) {
       Log.w(TAG, "scheduleBackground failed", t)
     }
@@ -114,18 +107,22 @@ object RollingPool {
       }
     }
     networkCallback = null
-    try {
-      db?.close()
-    } catch (_: Throwable) {
-    }
-    db = null
+    // Room is process-scoped because WorkManager can outlive the JS module.
+    // Keep its singleton open for any worker that is already running.
+    roomDb = null
     onNeedsRefill = null
   }
 
-  private fun database(): SQLiteDatabase {
-    val d = db ?: throw IllegalStateException("RollingPool not started")
-    return d.writableDatabase
-  }
+  private fun room(): OfflineVaultDatabase =
+    roomDb ?: if (::appContext.isInitialized) {
+      OfflineVaultDatabase.get(appContext).also { roomDb = it }
+    } else {
+      throw IllegalStateException("Offline Vault database not started")
+    }
+
+  private fun dao() = room().downloadDao()
+
+  private fun database(): RoomSqlDatabase = RoomSqlDatabase(room().openHelper.writableDatabase)
 
   // endregion
 
@@ -197,16 +194,15 @@ object RollingPool {
           val o = arr.getJSONObject(i)
           val id = o.optString("videoId").trim()
           val url = o.optString("url").trim()
-          if (id.isEmpty() || url.isEmpty()) continue
-          // A failed URL is usually short-lived or rejected (403). The next
-          // feed cycle resolves a fresh URL for the same id; refresh only a
-          // failed queued row, never replace a ready or currently-downloading row.
+          if (id.isEmpty() || !MediaDownloader.isAuthorizedDirectMp4Url(url)) continue
+          // Only the configured, authorized direct-MP4 resolver is accepted.
+          // Never queue YouTube watch pages, googlevideo extraction URLs, or arbitrary web pages.
           val existing = db.rawQuery(
             "SELECT status, attempts FROM rolling_feed_pool WHERE video_id=?",
             arrayOf(id)
           ).use { c -> if (c.moveToFirst()) c.getString(0) to c.getInt(1) else null }
           if (existing != null) {
-            if (existing.first == STATUS_QUEUED && existing.second > 0) {
+            if ((existing.first == STATUS_QUEUED && existing.second > 0) || existing.first == "FAILED") {
               val changed = db.update(
                 "rolling_feed_pool",
                 ContentValues().apply {
@@ -216,8 +212,11 @@ object RollingPool {
                   put("topic_tag", o.optString("topic", "For You"))
                   put("duration_ms", o.optLong("durationMs", 0L))
                   put("attempts", 0)
+                  put("progress", 0)
+                  put("error", null as String?)
+                  put("status", STATUS_QUEUED)
                 },
-                "video_id=? AND status=? AND attempts>0",
+                "video_id=? AND ((status=? AND attempts>0) OR status='FAILED')",
                 arrayOf(id, STATUS_QUEUED)
               )
               if (changed > 0) added++
@@ -300,10 +299,7 @@ object RollingPool {
   /** True while downloadable work remains (prevents empty-worker requeue loops). */
   fun hasQueuedWork(): Boolean {
     return try {
-      database().rawQuery(
-        "SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts<$MAX_ATTEMPTS",
-        null
-      ).use { if (it.moveToFirst()) it.getInt(0) > 0 else false }
+      dao().queuedCount(MAX_ATTEMPTS) > 0
     } catch (_: Throwable) {
       false
     }
@@ -318,9 +314,10 @@ object RollingPool {
           return if (c.moveToFirst()) c.getInt(0) else 0
         }
       }
-      val ready = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_READY'")
-      val queued = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts<$MAX_ATTEMPTS")
-      val downloading = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_DOWNLOADING'")
+      val stats = DownloadManager(dao()).statistics(MAX_ATTEMPTS)
+      val ready = stats["READY"] ?: 0
+      val queued = stats["QUEUED"] ?: 0
+      val downloading = stats["DOWNLOADING"] ?: 0
       val watched = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_WATCHED'")
       val pinned = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE is_pinned=1 AND status!='$STATUS_PURGED'")
       val purged = count("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_PURGED'")
@@ -328,6 +325,7 @@ object RollingPool {
         .put("ready", ready)
         .put("queued", queued)
         .put("downloading", downloading)
+        .put("failed", stats["FAILED"] ?: 0)
         .put("watched", watched)
         .put("pinned", pinned)
         .put("purged", purged)
@@ -484,15 +482,7 @@ object RollingPool {
         "WIFI_ONLY" -> NetworkType.UNMETERED
         else -> NetworkType.CONNECTED
       }
-      val constraints = Constraints.Builder()
-        .setRequiredNetworkType(networkType)
-        .build()
-      val request = OneTimeWorkRequestBuilder<PoolRefillWorker>()
-        .setConstraints(constraints)
-        .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
-        .build()
-      WorkManager.getInstance(appContext)
-        .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.KEEP, request)
+      DownloadScheduler.start(appContext, WORK_NAME, networkType)
     } catch (t: Throwable) {
       Log.w(TAG, "scheduleRefill failed", t)
     }
@@ -500,9 +490,7 @@ object RollingPool {
 
   fun deficit(): Int {
     val ready = try {
-      database().rawQuery("SELECT COUNT(*) FROM rolling_feed_pool WHERE status='$STATUS_READY'", null).use {
-        if (it.moveToFirst()) it.getInt(0) else 0
-      }
+      dao().readyCount()
     } catch (_: Throwable) {
       0
     }
@@ -555,26 +543,21 @@ object RollingPool {
 
   // endregion
 
-  // region download engine (max 3 concurrent, 2 GB guardrail)
+  // region download engine (sequential, 2 GB guardrail)
 
   /**
-   * Claims and downloads QUEUED rows until the queue drains or the storage
-   * guardrail trips. Returns the number of rows fully processed.
+   * Processes queued rows one at a time until the queue drains or the storage
+   * guardrail trips. Returns true when WorkManager should retry transient failure.
    */
-  suspend fun drainQueue(): Int {
-    var processed = 0
+  suspend fun drainQueue(): Boolean {
     while (true) {
-      if (!isOnline()) break
-      if (!hasRoomForMoreShards()) break
-      if (!hasFreeSpace()) {
-        Log.i(TAG, "storage below 2.0 GB — refill paused")
-        break
+      if (!isOnline() || !hasRoomForMoreShards() || !hasFreeSpace()) return false
+      val row = claimNext() ?: return false
+      when (downloadRow(row)) {
+        DownloadOutcome.SUCCESS, DownloadOutcome.FAILED_PERMANENT -> Unit
+        DownloadOutcome.RETRY -> return true
       }
-      val row = claimNext() ?: break
-      downloadRow(row)
-      processed++
     }
-    return processed
   }
 
   private data class Row(
@@ -583,8 +566,11 @@ object RollingPool {
     val title: String = "Untitled",
     val creator: String = "Unknown",
     val topic: String = "For You",
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val attempts: Int = 0
   )
+
+  private enum class DownloadOutcome { SUCCESS, FAILED_PERMANENT, RETRY }
 
   private fun claimNext(): Row? {
     return try {
@@ -593,7 +579,7 @@ object RollingPool {
       try {
         var row: Row? = null
         db.rawQuery(
-          "SELECT video_id, stream_url, title, creator, topic_tag, duration_ms FROM rolling_feed_pool " +
+          "SELECT video_id, stream_url, title, creator, topic_tag, duration_ms, attempts FROM rolling_feed_pool " +
             "WHERE status='$STATUS_QUEUED' AND attempts<$MAX_ATTEMPTS " +
             "ORDER BY feed_index ASC LIMIT 1",
           null
@@ -601,16 +587,16 @@ object RollingPool {
           if (c.moveToFirst()) {
             row = Row(
               c.getString(0), c.getString(1), c.getString(2), c.getString(3),
-              c.getString(4), c.getLong(5)
+              c.getString(4), c.getLong(5), c.getInt(6)
             )
           }
         }
-        val claimed = row ?: null
+        val claimed = row
         if (claimed != null) {
           val n = db.update(
             "rolling_feed_pool",
             ContentValues().apply { put("status", STATUS_DOWNLOADING) },
-            "video_id=? AND status=?",
+            "video_id=? AND status=? AND attempts<$MAX_ATTEMPTS",
             arrayOf(claimed.videoId, STATUS_QUEUED)
           )
           if (n == 0) null else claimed.also { db.setTransactionSuccessful() }
@@ -632,70 +618,44 @@ object RollingPool {
       val root = poolRoot().also { it.mkdirs() }
       StatFs(root.path).availableBytes >= MIN_FREE_BYTES
     } catch (_: Throwable) {
-      true // unknown — let the download proceed rather than stall forever
+      true
     }
   }
 
-  private fun downloadRow(row: Row) {
-    val tmp: File
+  private fun downloadRow(row: Row): DownloadOutcome {
+    val dir: File
     val dest: File
     try {
-      val dir = pickShard()
-      tmp = File(dir, "${row.videoId}.part")
-      dest = File(dir, "${row.videoId}.mp4")
-      if (dest.exists() && dest.length() > 0) {
+      dir = pickShard()
+      dest = File(dir, "${safeFileKey(row.videoId)}.mp4")
+      if (dest.exists() && hasMp4Signature(dest)) {
         finalizeRow(row.videoId, dest, dest.length())
-        return
+        return DownloadOutcome.SUCCESS
       }
-    } catch (t: Throwable) {
-      failRow(row.videoId)
-      return
-    }
-
-    var conn: HttpURLConnection? = null
-    try {
-      conn = URL(row.url).openConnection() as HttpURLConnection
-      conn.instanceFollowRedirects = true
-      conn.connectTimeout = 15_000
-      conn.readTimeout = 30_000
-      // Match the Android player client used to obtain the signed URL. Some
-      // googlevideo hosts reject generic Chrome UAs or requests without a
-      // YouTube origin/referrer, returning 403 for an otherwise valid URL.
-      conn.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 14) gzip")
-      conn.setRequestProperty("Referer", "https://www.youtube.com/")
-      conn.setRequestProperty("Origin", "https://www.youtube.com")
-      conn.setRequestProperty("Accept", "*/*")
-      conn.setRequestProperty("Accept-Encoding", "identity")
-      conn.setRequestProperty("Range", "bytes=0-")
-      val cookie = android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
-      if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
-      val code = conn.responseCode
-      if (code !in 200..299) throw java.io.IOException("HTTP $code")
-      // Guard: a watch-page / consent / error response must never be saved as
-      // a playable file — reject HTML/JSON and let attempts++ recycle the row.
-      val ct = (conn.contentType ?: "").lowercase()
-      if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain")) {
-        throw java.io.IOException("non-video content-type=$ct")
-      }
-      conn.inputStream.use { input ->
-        FileOutputStream(tmp).use { out ->
-          val buf = ByteArray(64 * 1024)
-          while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            out.write(buf, 0, n)
-          }
-          out.fd.sync()
-        }
-      }
-      if (!tmp.renameTo(dest)) {
-        dest.delete()
-        if (!tmp.renameTo(dest)) throw java.io.IOException("rename failed")
+      if (dest.exists()) dest.delete()
+      MediaDownloader().download(row.url, dest) { progress ->
+        dao().updateProgress(row.videoId, progress.coerceIn(0, 100))
       }
       finalizeRow(row.videoId, dest, dest.length())
+      return DownloadOutcome.SUCCESS
     } catch (t: Throwable) {
       Log.w(TAG, "download failed for ${row.videoId}: ${t.message}")
+      val message = t.message ?: "Download failed"
+      val retryable = (t as? MediaDownloadException)?.retryable == true
+      val nextAttempts = row.attempts + 1
+      val nextStatus = if (retryable && nextAttempts < MAX_ATTEMPTS) STATUS_QUEUED else "FAILED"
       try {
+        database().update(
+          "rolling_feed_pool",
+          ContentValues().apply {
+            put("status", nextStatus)
+            put("attempts", nextAttempts)
+            put("progress", 0)
+            put("error", message.take(500))
+          },
+          "video_id=?",
+          arrayOf(row.videoId)
+        )
         val failedCandidate = JSONObject()
           .put("videoId", row.videoId)
           .put("title", row.title)
@@ -704,23 +664,35 @@ object RollingPool {
           .put("durationMs", row.durationMs)
           .toString()
         prefs.edit()
-          .putString("lastDownloadError", "${row.videoId}: ${t.message}")
+          .putString("lastDownloadError", "${row.videoId}: $message")
           .putString("lastFailedCandidate", failedCandidate)
           .putLong("lastDownloadAt", System.currentTimeMillis())
           .apply()
-      } catch (_: Throwable) {
+      } catch (dbError: Throwable) {
+        Log.w(TAG, "failed to record download failure", dbError)
       }
-      try {
-        tmp.delete()
-      } catch (_: Throwable) {
-      }
-      failRow(row.videoId)
-    } finally {
-      try {
-        conn?.disconnect()
-      } catch (_: Throwable) {
-      }
+      return if (nextStatus == STATUS_QUEUED) DownloadOutcome.RETRY else DownloadOutcome.FAILED_PERMANENT
     }
+  }
+
+  private fun safeFileKey(mediaKey: String): String =
+    MessageDigest.getInstance("SHA-256").digest(mediaKey.toByteArray(Charsets.UTF_8))
+      .take(16).joinToString("") { "%02x".format(it) }
+
+  private fun hasMp4Signature(file: File): Boolean = try {
+    file.inputStream().use { input ->
+      val header = ByteArray(12)
+      var size = 0
+      while (size < header.size) {
+        val n = input.read(header, size, header.size - size)
+        if (n < 0) break
+        size += n
+      }
+      size >= 12 && header[4] == 'f'.code.toByte() && header[5] == 't'.code.toByte() &&
+        header[6] == 'y'.code.toByte() && header[7] == 'p'.code.toByte()
+    }
+  } catch (_: Throwable) {
+    false
   }
 
   private fun finalizeRow(videoId: String, file: File, size: Long) {
@@ -731,6 +703,8 @@ object RollingPool {
           put("status", STATUS_READY)
           put("local_file_path", file.absolutePath)
           put("file_size_bytes", size)
+          put("progress", 100)
+          putNull("error")
           putNull("watched_at_index")
         },
         "video_id=?",
@@ -748,133 +722,66 @@ object RollingPool {
     }
   }
 
-  private fun failRow(videoId: String) {
-    try {
-      database().execSQL(
-        "UPDATE rolling_feed_pool SET status=?, attempts=attempts+1 WHERE video_id=?",
-        arrayOf(STATUS_QUEUED, videoId)
-      )
-    } catch (t: Throwable) {
-      Log.w(TAG, "failRow failed", t)
-    }
-  }
-
-  /** User-initiated one-tap SAVE — bypasses mode guardrails (explicit consent). */
+  /** User-initiated save accepts only a direct authorized MP4 and uses the same sequential queue. */
   fun saveNow(json: String): String {
     return try {
-      val o = JSONObject(json)
-      val id = o.optString("videoId").trim()
-      val url = o.optString("url").trim()
-      if (id.isEmpty() || url.isEmpty()) return "ERROR: missing videoId/url"
-      val exists = database().rawQuery(
+      val candidate = JSONObject(json)
+      val mediaKey = candidate.optString("videoId").trim()
+      val url = candidate.optString("url").trim()
+      if (mediaKey.isEmpty() || !MediaDownloader.isAuthorizedDirectMp4Url(url)) {
+        return "ERROR: use an authorized direct HTTPS .mp4 URL"
+      }
+      val previous = database().rawQuery(
         "SELECT status FROM rolling_feed_pool WHERE video_id=?",
-        arrayOf(id)
+        arrayOf(mediaKey)
       ).use { if (it.moveToFirst()) it.getString(0) else null }
-      if (exists == STATUS_READY || exists == STATUS_WATCHED) return "ALREADY_READY"
-      addCandidates(JSONArray().put(o).toString())
-      val row = claimNextById(id) ?: return "ERROR: queue full"
-      downloadRow(row)
-      val status = database().rawQuery(
-        "SELECT status FROM rolling_feed_pool WHERE video_id=?",
-        arrayOf(id)
-      ).use { if (it.moveToFirst()) it.getString(0) else "ERROR" }
-      status
+      if (previous == STATUS_READY || previous == STATUS_WATCHED) return "ALREADY_READY"
+      if (previous == STATUS_DOWNLOADING || previous == STATUS_QUEUED) return "ALREADY_QUEUED"
+      val inserted = addCandidates(JSONArray().put(candidate).toString())
+      if (inserted > 0 || hasQueuedWork()) {
+        // The Worker remains the only downloader, preserving one-at-a-time
+        // processing for both automatic and user-requested saves.
+        val networkType = if (dataMode() == "WIFI_ONLY") NetworkType.UNMETERED else NetworkType.CONNECTED
+        DownloadScheduler.start(appContext, WORK_NAME, networkType)
+        "QUEUED"
+      } else {
+        "ERROR: candidate could not be queued"
+      }
     } catch (t: Throwable) {
       Log.w(TAG, "saveNow failed", t)
       "ERROR: ${t.message}"
     }
   }
 
-  private fun claimNextById(videoId: String): Row? {
-    return try {
-      val db = database()
-      val url = db.rawQuery(
-        "SELECT stream_url FROM rolling_feed_pool WHERE video_id=?",
-        arrayOf(videoId)
-      ).use { if (it.moveToFirst()) it.getString(0) else null } ?: return null
-      db.update(
-        "rolling_feed_pool",
-        ContentValues().apply { put("status", STATUS_DOWNLOADING) },
-        "video_id=? AND status!=?",
-        arrayOf(videoId, STATUS_READY)
-      )
-      Row(videoId, url)
-    } catch (t: Throwable) {
-      Log.w(TAG, "claimNextById failed", t)
-      null
-    }
-  }
-
   // endregion
 
-  // region database
+  // region database compatibility
 
-  private class PoolDb(context: Context) :
-    SQLiteOpenHelper(context, "rolling_feed_pool.db", null, 1) {
-    override fun onCreate(db: SQLiteDatabase) {
-      db.execSQL(
-        "CREATE TABLE rolling_feed_pool (" +
-          "video_id TEXT PRIMARY KEY, " +
-          "feed_index INTEGER NOT NULL, " +
-          "title TEXT NOT NULL DEFAULT '', " +
-          "creator TEXT NOT NULL DEFAULT '', " +
-          "topic_tag TEXT NOT NULL DEFAULT 'For You', " +
-          "duration_ms INTEGER NOT NULL DEFAULT 0, " +
-          "stream_url TEXT NOT NULL, " +
-          "local_file_path TEXT, " +
-          "file_size_bytes INTEGER NOT NULL DEFAULT 0, " +
-          "status TEXT NOT NULL DEFAULT 'QUEUED', " +
-          "watched_at_index INTEGER, " +
-          "is_pinned INTEGER NOT NULL DEFAULT 0, " +
-          "attempts INTEGER NOT NULL DEFAULT 0, " +
-          "created_at INTEGER NOT NULL DEFAULT 0)"
-      )
-      db.execSQL("CREATE INDEX idx_pool_status ON rolling_feed_pool(status)")
-      db.execSQL("CREATE INDEX idx_pool_feed ON rolling_feed_pool(feed_index)")
-    }
+  /**
+   * Room owns creation, validation and migrations. This thin adapter keeps the
+   * rolling-pool's existing atomic SQL operations on Room's SupportSQLiteDatabase.
+   */
+  private class RoomSqlDatabase(private val delegate: SupportSQLiteDatabase) {
+    fun rawQuery(sql: String, args: Array<String>?): Cursor =
+      if (args == null) delegate.query(sql) else delegate.query(sql, args)
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-      // Schema v1 — future migrations land here.
-    }
+    fun update(table: String, values: ContentValues, where: String, args: Array<String>): Int =
+      delegate.update(table, SQLiteDatabase.CONFLICT_NONE, values, where, args)
+
+    fun delete(table: String, where: String, args: Array<String>): Int =
+      delegate.delete(table, where, args)
+
+    fun insertWithOnConflict(table: String, nullColumnHack: String?, values: ContentValues, conflict: Int): Long =
+      delegate.insert(table, conflict, values)
+
+    fun execSQL(sql: String, args: Array<String>) = delegate.execSQL(sql, args)
+    fun beginTransaction() = delegate.beginTransaction()
+    fun setTransactionSuccessful() = delegate.setTransactionSuccessful()
+    fun endTransaction() = delegate.endTransaction()
   }
 
   // endregion
 }
 
-/**
- * Look-ahead prefetch worker: up to 3 concurrent downloads from the QUEUED
- * set under the user's data-mode network constraint. Re-schedules itself
- * (linear 30s backoff) while a deficit remains, stopping on storage pressure.
- */
-class PoolRefillWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-  override suspend fun doWork(): Result {
-    return try {
-      coroutineScope<Unit> {
-        val a = async<Int> { RollingPool.drainQueue() }
-        val b = async<Int> { RollingPool.drainQueue() }
-        val c = async<Int> { RollingPool.drainQueue() }
-        a.await()
-        b.await()
-        c.await()
-      }
-      // The queue is drained: ask JS for fresh candidates when the pool is
-      // still short — this is what keeps the engine topped up while the app
-      // is open, independent of network-transition events.
-      if (RollingPool.deficit() > 0) {
-        try {
-          RollingPool.onNeedsRefill?.invoke()
-        } catch (_: Throwable) {
-        }
-      }
-      // Requeue only while real downloads remain — never idle-loop on deficit
-      // (fresh candidates arrive via addCandidates / onNeedsRefill).
-      if (RollingPool.hasQueuedWork() && RollingPool.isOnline() && RollingPool.hasRoomForMoreShards()) {
-        RollingPool.scheduleRefill()
-      }
-      Result.success()
-    } catch (t: Throwable) {
-      Log.w("RollingPool", "refill worker failed", t)
-      Result.retry()
-    }
-  }
-}
+/** Compatibility worker name retained for already-scheduled WorkManager jobs. */
+class PoolRefillWorker(context: Context, params: WorkerParameters) : DownloadWorker(context, params)

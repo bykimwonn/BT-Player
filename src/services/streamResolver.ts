@@ -206,9 +206,9 @@ export async function fetchSearchFeed(topic: string): Promise<FeedItem[]> {
   return out;
 }
 
-// ─── direct stream resolution (offline pool + background music) ──────────────
-// YouTube's `player` endpoint with mobile clients returns direct (unciphered)
-// stream URLs. Tried in order: ANDROID → IOS → watch-page regex fallback.
+// ─── optional YouTube audio playback resolver (Theater background audio) ────
+// This is not an Offline Vault download path. Offline downloads exclusively
+// consume authorized direct MP4 URLs returned by the configured resolver.
 const streamUrlCache = new Map<string, { url: string; at: number }>();
 const STREAM_TTL_MS = 30 * 60_000;
 
@@ -268,10 +268,9 @@ async function playerApiUrl(
 }
 
 /**
- * Resolve a direct stream URL for a video id.
- * - `audioOnly` → best MP4 audio (background music mode).
- * - otherwise → highest muxed MP4 (plays with sound; offline pool files).
- * Returns null when YouTube offers no direct URL for this video.
+ * Resolve optional playback audio for Theater background music.
+ * This function is deliberately not called by Offline Vault; YouTube media
+ * pages and protected streams are not accepted as downloadable vault items.
  */
 export function invalidateStreamUrl(videoId: string): void {
   streamUrlCache.delete(`${videoId}:v`);
@@ -356,9 +355,8 @@ export async function resolveFeed(topic: string): Promise<FeedItem[]> {
   store.setLoading(true);
 
   if (!base) {
-    // No resolver → the signed-in Shorts feed or the YouTube WebView fallback
-    // renders (first-build behaviour). Search-parsed items still feed the
-    // offline pool through fetchTopic below.
+    // No resolver → the signed-in Shorts feed or YouTube WebView fallback
+    // renders (first-build behaviour). Online search is never a Vault source.
     store.setResolverOk(false);
     store.setItems([]);
     return [];

@@ -228,7 +228,7 @@ export default function SettingsScreen() {
 
         {/* 4 — Feed & Streaming */}
         <Section title="FEED & STREAMING" icon="globe-outline">
-          <Row label="Stream resolver URL" hint="Empty = WebView / YouTube embed fallback">
+          <Row label="Stream resolver URL" hint="Offline Vault accepts only authorized HTTPS MP4 URLs from this resolver.">
             <View />
           </Row>
           <TextInput

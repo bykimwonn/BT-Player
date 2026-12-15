@@ -17,12 +17,8 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { TOPICS, useFeed, type FeedItem } from '../stores/feedStore';
 import { useSettings } from '../stores/settingsStore';
-import {
-  resolveFeed,
-  fetchTopic,
-  resolveStreamUrl,
-  invalidateStreamUrl,
-} from '../services/streamResolver';
+import { resolveFeed } from '../services/streamResolver';
+import { fetchAuthorizedOfflineCandidates } from '../services/offlineResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
@@ -36,6 +32,7 @@ type PoolStats = {
   ready: number;
   queued: number;
   downloading: number;
+  failed?: number;
   watched: number;
   pinned: number;
   target: number;
@@ -122,9 +119,8 @@ export function FeedScreen() {
   }, []);
 
   // ── refill engine ──────────────────────────────────────────────────────
-  // The pool only fills when candidates carry REAL stream URLs — so each
-  // cycle scrapes a topic, resolves each id through the YouTube player API
-  // (direct googlevideo URL), inserts, then kicks the download worker.
+  // Vault candidates come only from the configured authorized resolver and
+  // must be direct HTTPS MP4 URLs. YouTube pages/player URLs are never queued.
   // Runs on: native deficit event · 20s tick · one delayed first kick.
   const customTopics = useSettings((s) => s.customFeedTopics);
   const refillBusyRef = useRef(false);
@@ -138,7 +134,8 @@ export function FeedScreen() {
       let failedCandidate: Pick<FeedItem, 'id' | 'title' | 'creator' | 'topic' | 'durationMs'> | null = null;
       try {
         const saved = st.lastFailedCandidate ? JSON.parse(st.lastFailedCandidate) as Record<string, unknown> : null;
-        if (saved && /^[\w-]{11}$/.test(String(saved.videoId ?? ''))) {
+        const mediaKey = String(saved?.videoId ?? '').trim();
+        if (saved && mediaKey.length > 0 && mediaKey.length <= 240 && !/[\x00-\x1f]/.test(mediaKey)) {
           failedCandidate = {
             id: String(saved.videoId),
             title: String(saved.title ?? 'Untitled'),
@@ -159,54 +156,36 @@ export function FeedScreen() {
       const t = failedCandidate?.topic || chips[topicCycleRef.current % chips.length];
       if (!failedCandidate) topicCycleRef.current++;
       refillTopic = t;
-      const items = await fetchTopic(t);
-      let resolveOk = 0;
-      let resolveFail = 0;
-      const cands: {
-        videoId: string;
-        url: string;
-        title: string;
-        creator: string;
-        topic: string;
-        durationMs: number;
-      }[] = [];
-      const resolvedIds = new Set<string>();
-      const resolveCandidate = async (
-        vid: string,
-        meta: Pick<FeedItem, 'title' | 'creator' | 'topic' | 'durationMs'>,
-        forceRefresh = false
-      ) => {
-        if (!/^[\w-]{11}$/.test(vid) || resolvedIds.has(vid)) return;
-        resolvedIds.add(vid);
-        if (forceRefresh) invalidateStreamUrl(vid);
-        const url = await resolveStreamUrl(vid, false);
-        if (url) {
-          resolveOk++;
-          cands.push({ videoId: vid, url, ...meta });
-        } else {
-          resolveFail++;
-        }
-      };
-      for (const it of items.slice(0, 8)) {
-        const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
-        await resolveCandidate(vid, it, failedCandidate?.id === vid);
-      }
-      // Keep the exact failed row available for a fresh URL even when today's
-      // search results have shifted and no longer include that video.
-      if (failedCandidate && !resolvedIds.has(failedCandidate.id)) {
-        await resolveCandidate(failedCandidate.id, failedCandidate, true);
-      }
+      const items = await fetchAuthorizedOfflineCandidates(t);
+      // A failed item is prioritized with a fresh URL from the authorized
+      // resolver. No YouTube player API or watch-page URL is ever downloaded.
+      const ordered = failedCandidate
+        ? [
+            ...items.filter((item) => item.id === failedCandidate?.id),
+            ...items.filter((item) => item.id !== failedCandidate?.id),
+          ]
+        : items;
+      const selected = ordered.slice(0, 8);
+      const cands = selected.map((item) => ({
+        videoId: item.id,
+        url: item.url,
+        title: item.title,
+        creator: item.creator,
+        topic: item.topic,
+        durationMs: item.durationMs,
+      }));
+      let added = 0;
       if (cands.length > 0) {
-        await btPlayer.poolAddCandidates(cands);
+        added = await btPlayer.poolAddCandidates(cands);
         await btPlayer.poolKickRefill();
       }
       void btPlayer.poolNote(
         JSON.stringify({
           fetchAt: Date.now(),
           fetched: items.length,
-          resolveOk,
-          resolveFail,
-          added: cands.length,
+          resolveOk: cands.length,
+          resolveFail: 0,
+          added,
           topic: t,
           error: items.length === 0 ? 'No search results returned' : undefined,
         })
@@ -356,11 +335,11 @@ export function FeedScreen() {
               }
             }}
           />
-          <Text style={styles.menuSection}>POOL ENGINE · HOLD A CUSTOM TOPIC TO REMOVE</Text>
+          <Text style={styles.menuSection}>OFFLINE VAULT · AUTHORIZED DIRECT MP4 URLS ONLY</Text>
           <View style={styles.diagBox}>
             <Text style={styles.diagLine}>
               {pool?.ready ?? 0}/{pool?.target ?? 3000} READY · Q{pool?.queued ?? 0} · DL
-              {pool?.downloading ?? 0}
+              {pool?.downloading ?? 0} · F{pool?.failed ?? 0}
             </Text>
             <Text style={styles.diagLine} numberOfLines={1}>
               {pool?.lastRefillAt
