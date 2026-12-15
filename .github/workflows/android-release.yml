@@ -49,6 +49,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Generate native project (prebuild)
+        id: native_prebuild
         run: npx expo prebuild --platform android --no-install
 
       - name: Configure release signing
@@ -162,6 +163,8 @@ jobs:
           echo "::notice title=Engine dependency diagnostics::$(cat "$OUT.oneline")"
 
       - name: Build release APK
+        id: release_apk_build
+        if: always() && steps.native_prebuild.outcome == 'success'
         working-directory: android
         timeout-minutes: 50
         env:
@@ -288,6 +291,7 @@ jobs:
           echo "APK pushed to release-apk branch"
 
       - name: Upload release APK
+        if: always() && steps.release_apk_build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: BT-Player-release-apk

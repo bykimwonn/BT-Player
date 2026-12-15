@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
@@ -45,6 +46,9 @@ object VideoEngine {
       override fun onIsPlayingChanged(isPlaying: Boolean) = emitState()
       override fun onPlaybackStateChanged(state: Int) = emitState()
       override fun onTracksChanged(tracks: Tracks) = emitState()
+      override fun onVideoSizeChanged(videoSize: VideoSize) {
+        boundView?.get()?.updateVideoSize(videoSize)
+      }
       override fun onPlayerError(error: PlaybackException) {
         listener?.invoke(
           mapOf(
@@ -87,6 +91,7 @@ object VideoEngine {
 
   fun open(context: Context, uri: String, autoplay: Boolean) {
     val p = ensure(context)
+    boundView?.get()?.updateVideoSize(VideoSize.UNKNOWN)
     p.setMediaItem(MediaItem.fromUri(safeUri(uri)))
     p.prepare()
     if (autoplay) p.play()
@@ -106,9 +111,11 @@ object VideoEngine {
   fun stop() {
     player?.stop()
     player?.clearMediaItems()
+    boundView?.get()?.updateVideoSize(VideoSize.UNKNOWN)
   }
 
   fun release() {
+    boundView?.get()?.updateVideoSize(VideoSize.UNKNOWN)
     try { player?.release() } catch (_: Throwable) {}
     player = null
     boundView = null

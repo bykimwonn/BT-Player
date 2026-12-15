@@ -12,6 +12,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.widget.FrameLayout
+import androidx.media3.common.VideoSize
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
 import expo.modules.kotlin.AppContext
@@ -51,41 +52,69 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
 
   fun setFit(fit: String) {
     try {
-      playerView.resizeMode =
-        if (fit == "cover") AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+      // FIT shows the complete frame. FILL/COVER/CROP all mean preserve the
+      // source ratio and fill the viewport, cropping overflow (never stretch).
+      playerView.resizeMode = if (fit == "contain" || fit == "fit") {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT
+      } else {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+      }
     } catch (t: Throwable) {
       Log.w("BtVideoView", "setFit failed", t)
     }
   }
 
-  private var rotationDeg = 0
+  private var manualRotationDeg = 0
+  private var videoOrientation: VideoOrientation? = null
+  private var displayAspectRatio: Float? = null
 
-  /** Content rotation (0/90/180/270) — scaled so the rotated frame never clips. */
+  /**
+   * User rotation is additive to decoder-reported unapplied metadata rotation.
+   * Setting this to zero therefore restores the original metadata orientation.
+   */
   fun setRotationDeg(deg: Int) {
-    rotationDeg = ((deg % 360) + 360) % 360
+    manualRotationDeg = VideoOrientation.normalizeDegrees(deg)
+    applyRotation()
+  }
+
+  /** Called by the shared engine; VideoSize is the sole automatic orientation source. */
+  fun updateVideoSize(videoSize: VideoSize) {
+    videoOrientation = if (videoSize.width <= 0 || videoSize.height <= 0) {
+      null
+    } else {
+      VideoOrientation.from(videoSize)
+    }
     applyRotation()
   }
 
   private fun applyRotation() {
     try {
+      val orientation = videoOrientation
+      val combinedRotation = orientation?.totalRotationDegrees(manualRotationDeg)
+        ?: manualRotationDeg
+      // Compute the displayed frame ratio from decoder dimensions and pixel
+      // aspect ratio. PlayerView continues to size the renderer-reported output;
+      // only unapplied metadata rotation (if any) and the user rotation are added
+      // here, in one transform.
+      displayAspectRatio = orientation?.displayAspectRatio(manualRotationDeg)
+      val hasFrameGeometry = orientation == null || displayAspectRatio != null
       val w = width
       val h = height
       val lp = playerView.layoutParams as LayoutParams
-      playerView.rotation = rotationDeg.toFloat()
-      if ((rotationDeg == 90 || rotationDeg == 270) && w > 0 && h > 0) {
-        // Use FrameLayout's center gravity instead of mixing oversize layout
-        // bounds with translations. The latter offset the fitted content on
-        // several OEM TextureView implementations (visible as a bottom-only
-        // strip); centering the transposed bounds keeps the rotated frame on
-        // the host center while preserving FIT/FILL sizing.
+      playerView.rotation = combinedRotation.toFloat()
+      if (
+        (combinedRotation == 90 || combinedRotation == 270) &&
+        hasFrameGeometry &&
+        w > 0 &&
+        h > 0
+      ) {
+        // The view is measured in the transposed host bounds, then one view
+        // rotation restores the host's footprint. PlayerView FIT/ZOOM continues
+        // to operate on the renderer-reported frame aspect ratio.
         lp.width = h
         lp.height = w
         lp.gravity = Gravity.CENTER
         playerView.layoutParams = lp
-        playerView.translationX = 0f
-        playerView.translationY = 0f
-        playerView.scaleX = 1f
-        playerView.scaleY = 1f
       } else {
         if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT || lp.gravity != Gravity.CENTER) {
           lp.width = LayoutParams.MATCH_PARENT
@@ -93,11 +122,11 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
           lp.gravity = Gravity.CENTER
           playerView.layoutParams = lp
         }
-        playerView.translationX = 0f
-        playerView.translationY = 0f
-        playerView.scaleX = 1f
-        playerView.scaleY = 1f
       }
+      playerView.translationX = 0f
+      playerView.translationY = 0f
+      playerView.scaleX = 1f
+      playerView.scaleY = 1f
     } catch (t: Throwable) {
       Log.w("BtVideoView", "applyRotation failed", t)
     }
@@ -105,7 +134,7 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
-    if (rotationDeg != 0) applyRotation()
+    applyRotation()
   }
 
   fun bind(active: Boolean) {
@@ -114,10 +143,12 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
         val engine = VideoEngine.ensure(context)
         playerView.player = engine
         VideoEngine.boundView = WeakReference(this)
+        updateVideoSize(engine.videoSize)
         if (!ticker.hasCallbacks(tickRunnable)) ticker.post(tickRunnable)
       } else {
         playerView.player = null
         VideoEngine.boundView = null
+        updateVideoSize(VideoSize.UNKNOWN)
         ticker.removeCallbacks(tickRunnable)
       }
     } catch (t: Throwable) {
@@ -128,6 +159,10 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
     ticker.removeCallbacks(tickRunnable)
+    if (VideoEngine.boundView?.get() === this) {
+      VideoEngine.boundView = null
+      updateVideoSize(VideoSize.UNKNOWN)
+    }
     try { playerView.player = null } catch (_: Throwable) {}
   }
 }
