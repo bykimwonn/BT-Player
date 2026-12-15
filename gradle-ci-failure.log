@@ -265,3 +265,4 @@ C/C++: -- LOG     : /usr/local/lib/android/sdk/ndk/27.1.12297006/toolchains/llvm
 > Task :shopify_react-native-skia:buildCMakeRelWithDebInfo[arm64-v8a]
 > Task :shopify_react-native-skia:externalNativeBuildRelease
 > Task :shopify_react-native-skia:prefabReleasePackage
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
