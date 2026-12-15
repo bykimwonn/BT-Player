@@ -251,18 +251,29 @@ jobs:
 
       - name: Collect build failure diagnostics
         if: always()
-        env:
-          GH_PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ -f "$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk" ]; then
             echo "APK present - build succeeded, nothing to collect"
             exit 0
           fi
           LOG="$RUNNER_TEMP/gradle.log"
-          {
-            echo "### Build diagnostics"
-            echo '```'
-            echo "diagnostics collection done"
+          if [ -f "$LOG" ]; then
+            echo "--- Gradle failure summary ---"
+            grep -E "^e: |FAILED|FAILURE:|What went wrong|Unresolved reference" "$LOG" | tail -120 || true
+            echo "--- Gradle log tail ---"
+            tail -120 "$LOG"
+          else
+            echo "Gradle log not found at $LOG"
+          fi
+
+      - name: Upload Gradle failure log
+        if: failure() && hashFiles('android/app/build/outputs/apk/release/app-release.apk') == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-failure-log
+          path: ${{ runner.temp }}/gradle.log
+          if-no-files-found: warn
+          retention-days: 3
 
       - name: Publish APK to release-apk branch
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
