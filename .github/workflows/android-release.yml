@@ -291,10 +291,17 @@ jobs:
           echo "APK pushed to release-apk branch"
 
       - name: Upload release APK
+        id: upload_apk
         if: always() && steps.release_apk_build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: BT-Player-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
+
+      - name: Publish APK artifact link
+        if: steps.upload_apk.outcome == 'success'
+        env:
+          APK_ARTIFACT_URL: ${{ steps.upload_apk.outputs.artifact-url }}
+        run: echo "APK artifact: $APK_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
