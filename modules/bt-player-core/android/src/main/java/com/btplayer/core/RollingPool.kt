@@ -13,9 +13,11 @@ import android.os.StatFs
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.CoroutineWorker
@@ -75,6 +77,32 @@ object RollingPool {
     db = PoolDb(appContext)
     registerNetworkCallback()
     scheduleRefill()
+    scheduleBackground()
+  }
+
+  /**
+   * Periodic background refill (every 6h) — WorkManager persists this across
+   * process death and reboots, so queued downloads keep flowing even when the
+   * app is never opened. Constraints follow the data mode (WI-FI ONLY ⇒
+   * UNMETERED). Re-enqueued with UPDATE on every configure() so mode changes
+   * take effect immediately.
+   */
+  private fun scheduleBackground() {
+    try {
+      val mode = dataMode()
+      if (mode == "WIFI_ONLY_OFFLINE_ONLY") return
+      val networkType = if (mode == "WIFI_ONLY") NetworkType.UNMETERED else NetworkType.CONNECTED
+      val constraints = Constraints.Builder()
+        .setRequiredNetworkType(networkType)
+        .build()
+      val request = PeriodicWorkRequestBuilder<PoolRefillWorker>(6, TimeUnit.HOURS)
+        .setConstraints(constraints)
+        .build()
+      WorkManager.getInstance(appContext)
+        .enqueueUniquePeriodicWork("pool_periodic", ExistingPeriodicWorkPolicy.UPDATE, request)
+    } catch (t: Throwable) {
+      Log.w(TAG, "scheduleBackground failed", t)
+    }
   }
 
   fun stop() {
@@ -109,6 +137,7 @@ object RollingPool {
       .putInt("targetSize", targetSize.coerceIn(500, 3000))
       .apply()
     scheduleRefill()
+    scheduleBackground()
   }
 
   fun dataMode(): String = prefs.getString("dataMode", "WIFI_AGGRESSIVE") ?: "WIFI_AGGRESSIVE"
@@ -169,6 +198,32 @@ object RollingPool {
           val id = o.optString("videoId").trim()
           val url = o.optString("url").trim()
           if (id.isEmpty() || url.isEmpty()) continue
+          // A failed URL is usually short-lived or rejected (403). The next
+          // feed cycle resolves a fresh URL for the same id; refresh only a
+          // failed queued row, never replace a ready or currently-downloading row.
+          val existing = db.rawQuery(
+            "SELECT status, attempts FROM rolling_feed_pool WHERE video_id=?",
+            arrayOf(id)
+          ).use { c -> if (c.moveToFirst()) c.getString(0) to c.getInt(1) else null }
+          if (existing != null) {
+            if (existing.first == STATUS_QUEUED && existing.second > 0) {
+              val changed = db.update(
+                "rolling_feed_pool",
+                ContentValues().apply {
+                  put("stream_url", url)
+                  put("title", o.optString("title", "Untitled"))
+                  put("creator", o.optString("creator", "Unknown"))
+                  put("topic_tag", o.optString("topic", "For You"))
+                  put("duration_ms", o.optLong("durationMs", 0L))
+                  put("attempts", 0)
+                },
+                "video_id=? AND status=? AND attempts>0",
+                arrayOf(id, STATUS_QUEUED)
+              )
+              if (changed > 0) added++
+            }
+            continue
+          }
           val cv = ContentValues().apply {
             put("video_id", id)
             put("stream_url", url)
@@ -195,11 +250,50 @@ object RollingPool {
       } finally {
         db.endTransaction()
       }
-      if (added > 0) scheduleRefill()
+      // Recycle rows that burned every attempt (expired stream URLs etc.) so
+      // claimNext never keeps hitting dead entries ahead of fresh candidates.
+      try {
+        db.execSQL(
+          "DELETE FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts>=$MAX_ATTEMPTS AND is_pinned=0"
+        )
+      } catch (_: Throwable) {
+      }
+      if (added > 0) {
+        prefs.edit().putLong("lastRefillAt", System.currentTimeMillis()).apply()
+        scheduleRefill()
+      }
       added
     } catch (t: Throwable) {
       Log.w(TAG, "addCandidates failed", t)
       0
+    }
+  }
+
+  /** JS-side refill stats (last fetch/resolve counts) for the ⋮ diagnostics. */
+  fun noteRefill(json: String) {
+    try {
+      prefs.edit().putString("lastRefillNote", json).apply()
+    } catch (_: Throwable) {
+    }
+  }
+
+  /** Explicit delete from the vault — removes the file and the row. */
+  fun removeRow(videoId: String): Boolean {
+    return try {
+      val path = database().rawQuery(
+        "SELECT local_file_path FROM rolling_feed_pool WHERE video_id=?",
+        arrayOf(videoId)
+      ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+      if (!path.isNullOrEmpty()) {
+        try {
+          File(path).delete()
+        } catch (_: Throwable) {
+        }
+      }
+      database().delete("rolling_feed_pool", "video_id=?", arrayOf(videoId)) > 0
+    } catch (t: Throwable) {
+      Log.w(TAG, "removeRow failed", t)
+      false
     }
   }
 
@@ -240,6 +334,9 @@ object RollingPool {
         .put("target", targetSize())
         .put("currentIndex", currentIndex())
         .put("dataMode", dataMode())
+        .put("lastRefillAt", prefs.getLong("lastRefillAt", 0L))
+        .put("lastRefillNote", prefs.getString("lastRefillNote", "") ?: "")
+        .put("lastDownloadError", prefs.getString("lastDownloadError", "") ?: "")
         .toString()
     } catch (t: Throwable) {
       Log.w(TAG, "statusJson failed", t)
@@ -548,9 +645,25 @@ object RollingPool {
       conn.instanceFollowRedirects = true
       conn.connectTimeout = 15_000
       conn.readTimeout = 30_000
-      conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+      // Match the Android player client used to obtain the signed URL. Some
+      // googlevideo hosts reject generic Chrome UAs or requests without a
+      // YouTube origin/referrer, returning 403 for an otherwise valid URL.
+      conn.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 14) gzip")
+      conn.setRequestProperty("Referer", "https://www.youtube.com/")
+      conn.setRequestProperty("Origin", "https://www.youtube.com")
+      conn.setRequestProperty("Accept", "*/*")
+      conn.setRequestProperty("Accept-Encoding", "identity")
+      conn.setRequestProperty("Range", "bytes=0-")
+      val cookie = android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
+      if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
       val code = conn.responseCode
       if (code !in 200..299) throw java.io.IOException("HTTP $code")
+      // Guard: a watch-page / consent / error response must never be saved as
+      // a playable file — reject HTML/JSON and let attempts++ recycle the row.
+      val ct = (conn.contentType ?: "").lowercase()
+      if (ct.contains("text/html") || ct.contains("application/json") || ct.contains("text/plain")) {
+        throw java.io.IOException("non-video content-type=$ct")
+      }
       conn.inputStream.use { input ->
         FileOutputStream(tmp).use { out ->
           val buf = ByteArray(64 * 1024)
@@ -569,6 +682,13 @@ object RollingPool {
       finalizeRow(row.videoId, dest, dest.length())
     } catch (t: Throwable) {
       Log.w(TAG, "download failed for ${row.videoId}: ${t.message}")
+      try {
+        prefs.edit()
+          .putString("lastDownloadError", "${row.videoId}: ${t.message}")
+          .putLong("lastDownloadAt", System.currentTimeMillis())
+          .apply()
+      } catch (_: Throwable) {
+      }
       try {
         tmp.delete()
       } catch (_: Throwable) {
@@ -708,6 +828,15 @@ class PoolRefillWorker(context: Context, params: WorkerParameters) : CoroutineWo
         a.await()
         b.await()
         c.await()
+      }
+      // The queue is drained: ask JS for fresh candidates when the pool is
+      // still short — this is what keeps the engine topped up while the app
+      // is open, independent of network-transition events.
+      if (RollingPool.deficit() > 0) {
+        try {
+          RollingPool.onNeedsRefill?.invoke()
+        } catch (_: Throwable) {
+        }
       }
       // Requeue only while real downloads remain — never idle-loop on deficit
       // (fresh candidates arrive via addCandidates / onNeedsRefill).

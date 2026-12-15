@@ -51,17 +51,16 @@ export default function SettingsScreen() {
   const s = useSettings();
   const [antiKill, setAntiKill] = useState<AntiKillStatus | null>(null);
   const [cacheCleared, setCacheCleared] = useState(false);
-  const [authService, setAuthService] = useState<'youtube' | 'tiktok' | null>(null);
-  const [session, setSession] = useState<{ youtube: boolean; tiktok: boolean }>({ youtube: false, tiktok: false });
+  const [authService, setAuthService] = useState<'youtube' | null>(null);
+  const [session, setSession] = useState<{ youtube: boolean }>({ youtube: false });
 
   const refreshSessions = useCallback(async () => {
     try {
       await btPlayer.webSessionInit();
       const st = await btPlayer.webSessionStatus();
-      setSession({ youtube: !!st?.youtube, tiktok: !!st?.tiktok });
+      setSession({ youtube: !!st?.youtube });
       const set = useSettings.getState().set;
       set('youtubeConnected', !!st?.youtube);
-      set('tiktokConnected', !!st?.tiktok);
     } catch {
       /* keep last known state */
     }
@@ -121,12 +120,36 @@ export default function SettingsScreen() {
           <Row label="Default sleep timer" hint="0 = off">
             <Stepper value={s.defaultSleepMinutes} onChange={(v) => s.set('defaultSleepMinutes', v)} suffix="m" step={5} min={0} max={180} />
           </Row>
+          <Row label="Automatic ear protection" hint="After 45 min at 80%+ app volume, warn; after 60 min, lower by 10%">
+            <Switch value={s.hearingProtectionEnabled} onValueChange={(v) => s.set('hearingProtectionEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.hearingProtectionEnabled && <Row label="Automatically reduce volume" hint="Gradual 10% reductions, at most four per listening run">
+            <Switch value={s.hearingAutoReduceEnabled} onValueChange={(v) => s.set('hearingAutoReduceEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>}
+          <Row label="High-volume listening this week" hint={`${Math.round(s.hearingExposureMinutes)} tracked minutes at 80%+ app volume; not a dB dose measurement`}>
+            <Text style={styles.stepValue}>Info</Text>
+          </Row>
+          <Row label="Ear protection ceiling" hint="Software cap for app volume only; not a calibrated dB safety guarantee">
+            <Switch value={s.hearingProtectionEnabled} onValueChange={(v) => s.set('hearingProtectionEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.hearingProtectionEnabled && <Row label="Maximum app volume" hint="Caps BT Player volume; device buttons and headset controls may differ">
+            <Stepper value={s.hearingProtectionLimitPercent} onChange={(v) => s.set('hearingProtectionLimitPercent', v)} suffix="%" step={5} min={40} max={100} />
+          </Row>}
+          <Row label="Automatic loudness" hint="Levels loud tracks down gently; does not boost quiet tracks">
+            <Switch value={s.autoLoudnessEnabled} onValueChange={(v) => s.set('autoLoudnessEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          <Row label="Automatic EQ" hint="Subtle live correction layered over the selected EQ preset">
+            <Switch value={s.autoEqEnabled} onValueChange={(v) => s.set('autoEqEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.autoEqEnabled && <Row label="Auto EQ strength">
+            <Stepper value={s.autoEqStrength} onChange={(v) => s.set('autoEqStrength', v)} suffix="%" step={10} min={0} max={100} />
+          </Row>}
           <Row label="Volume" hint="100–150% uses the LoudnessEnhancer stage">
             <Stepper
               value={s.volumePercent}
               onChange={(v) => {
                 s.set('volumePercent', v);
-                btPlayer.setVolume(v);
+                btPlayer.setVolume(Math.min(v, s.hearingProtectionEnabled ? s.hearingProtectionLimitPercent : 150));
               }}
               suffix="%"
               step={5}
@@ -305,7 +328,6 @@ export default function SettingsScreen() {
                   void btPlayer.webSessionClear('youtube').then(() => {
                     const set = useSettings.getState().set;
                     set('youtubeConnected', false);
-                    if (s.feedWebSource === 'youtube') set('feedWebSource', null);
                     // removeAllCookies wipes every service — re-check both.
                     void refreshSessions();
                   });
@@ -319,30 +341,6 @@ export default function SettingsScreen() {
             <Text style={styles.connectedLabel}>YOUTUBE CONNECTED</Text>
           ) : null}
 
-          <Row label="TikTok" hint={session.tiktok ? 'For You + Following play inside BT Player' : 'Sign in for your real FYP'}>
-            <View style={[styles.dot, { backgroundColor: session.tiktok ? colors.cyan : colors.textFaint }]} />
-          </Row>
-          <View style={styles.fixRow}>
-            <Pressable style={[styles.fixBtn, styles.tiktokBtn]} onPress={() => setAuthService('tiktok')}>
-              <Text style={[styles.fixText, styles.tiktokText]}>{session.tiktok ? 'RECONNECT' : 'SIGN IN TO TIKTOK'}</Text>
-            </Pressable>
-            {session.tiktok ? (
-              <Pressable
-                style={[styles.fixBtn, styles.signOutBtn]}
-                onPress={() => {
-                  void btPlayer.webSessionClear('tiktok').then(() => {
-                    const set = useSettings.getState().set;
-                    set('tiktokConnected', false);
-                    if (s.feedWebSource === 'tiktok') set('feedWebSource', null);
-                    void refreshSessions();
-                  });
-                }}
-              >
-                <Text style={styles.signOutText}>SIGN OUT & CLEAR COOKIES</Text>
-              </Pressable>
-            ) : null}
-          </View>
-          {session.tiktok ? <Text style={[styles.connectedLabel, styles.connectedTiktok]}>TIKTOK CONNECTED</Text> : null}
           <Pressable style={styles.refreshBtn} onPress={() => void refreshSessions()}>
             <Ionicons name="refresh" size={13} color={colors.textDim} />
             <Text style={styles.refreshText}>REFRESH SESSION STATUS</Text>
@@ -431,14 +429,6 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
-          <Row label="Terrain mesh">
-            <Switch
-              value={s.stageTerrain}
-              onValueChange={(v) => s.set('stageTerrain', v)}
-              trackColor={{ true: colors.cyan, false: colors.surfaceRaised }}
-              thumbColor={colors.text}
-            />
-          </Row>
           <Row label="Vault biometric lock">
             <Switch
               value={s.vaultAuthEnabled}
@@ -467,7 +457,7 @@ export default function SettingsScreen() {
         </Section>
       </ScrollView>
 
-      {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
+      {authService ? <AuthWebView onClose={() => setAuthService(null)} /> : null}
     </SafeAreaView>
   );
 }
@@ -572,8 +562,6 @@ const styles = StyleSheet.create({
   segmentMultiline: { textAlign: 'center', fontSize: 8.5, lineHeight: 11 },
   signOutBtn: { borderColor: colors.danger, backgroundColor: 'rgba(255, 77, 94, 0.12)' },
   signOutText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 0.8, color: colors.danger },
-  tiktokBtn: { borderColor: colors.cyan, backgroundColor: colors.cyanSoft },
-  tiktokText: { color: colors.cyan },
   connectedLabel: {
     fontFamily: fonts.mono,
     fontSize: 9.5,
@@ -581,7 +569,6 @@ const styles = StyleSheet.create({
     color: colors.success,
     paddingBottom: 8,
   },
-  connectedTiktok: { color: colors.cyan },
   about: { paddingVertical: 12, gap: 4 },
   aboutLine: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 0.8, color: colors.textFaint },
 });

@@ -1,5 +1,15 @@
 import { create } from 'zustand';
+import { createMMKV } from 'react-native-mmkv';
 import { useSettings } from './settingsStore';
+
+const mmkv = createMMKV({ id: 'bt-library' });
+const loadRemoved = (): string[] => {
+  try {
+    return JSON.parse(mmkv.getString('removedIds') ?? '[]') as string[];
+  } catch {
+    return [];
+  }
+};
 
 export type LibraryTrack = {
   id: string;
@@ -18,8 +28,13 @@ type LibraryState = {
   scanState: ScanState;
   excludedCount: number;
   scanError: string | null;
+  /** Persisted MediaStore ids the user deleted — survives rescans. */
+  removedIds: string[];
   setTracks: (t: LibraryTrack[], excluded: number) => void;
   setScanState: (s: ScanState, err?: string | null) => void;
+  removeTrack: (id: string) => void;
+  /** Local mirror after a MediaStore title/artist edit. */
+  updateTrackMeta: (id: string, title: string, artist: string) => void;
 };
 
 export const useLibrary = create<LibraryState>((set) => ({
@@ -27,8 +42,29 @@ export const useLibrary = create<LibraryState>((set) => ({
   scanState: 'idle',
   excludedCount: 0,
   scanError: null,
-  setTracks: (tracks, excludedCount) => set({ tracks, excludedCount, scanState: 'done', scanError: null }),
+  removedIds: loadRemoved(),
+  setTracks: (tracks, excludedCount) =>
+    set((s) => ({
+      tracks: tracks.filter((t) => !s.removedIds.includes(t.id)),
+      excludedCount,
+      scanState: 'done',
+      scanError: null,
+    })),
   setScanState: (scanState, scanError = null) => set({ scanState, scanError }),
+  removeTrack: (id) =>
+    set((s) => {
+      const removedIds = s.removedIds.includes(id) ? s.removedIds : [...s.removedIds, id];
+      try {
+        mmkv.set('removedIds', JSON.stringify(removedIds));
+      } catch {
+        /* non-fatal — id stays for this session only */
+      }
+      return { removedIds, tracks: s.tracks.filter((t) => t.id !== id) };
+    }),
+  updateTrackMeta: (id, title, artist) =>
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.id === id ? { ...t, title, artist } : t)),
+    })),
 }));
 
 /**

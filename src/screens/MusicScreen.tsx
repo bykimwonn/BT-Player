@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
+  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,12 +25,8 @@ import { fmt } from '../components/WaveformScrubber';
 import { useYtm, type YtmPlaylist } from '../stores/ytmStore';
 import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from '../services/ytm';
 import { PlaylistArranger } from '../components/PlaylistArranger';
+import { getPlaylists, upsertPlaylist, type Playlist } from '../stores/playlistStore';
 import { useIdentify, IdentifyRadar } from '../components/IdentifyFab';
-
-type Props = {
-  onOpenStage: () => void;
-  onOpenDsp: () => void;
-};
 
 type Mode = 'ALL' | 'FAVORITES' | 'FOLDERS' | 'YTM' | 'PLAYLISTS';
 const MODES: { label: string; id: Mode }[] = [
@@ -40,14 +38,14 @@ const MODES: { label: string; id: Mode }[] = [
 ];
 
 /** MUSIC workspace — search, filter chips, A–Z rail, Smart Gatekeeper scan. */
-export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
-  const { tracks, scanState, excludedCount, scanError } = useLibrary();
-  const minDuration = useSettings((s) => s.minDurationSec);
-  const excludeWhatsApp = useSettings((s) => s.excludeWhatsApp);
+export function MusicScreen() {
+  const { tracks, scanState, scanError } = useLibrary();
   const favorites = useSettings((s) => s.favorites);
   const toggleFavorite = useSettings((s) => s.toggleFavorite);
   const current = usePlayer((s) => s.current);
   const queue = usePlayer((s) => s.queue);
+  const playerIndex = usePlayer((s) => s.index);
+  const positionMs = usePlayer((s) => s.positionMs);
 
   const [query, setQuery] = useState('');
   const identify = useIdentify();
@@ -67,6 +65,156 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   const savePlaylist = useYtm((s) => s.savePlaylist);
   const updateEntries = useYtm((s) => s.updateEntries);
   const removePlaylist = useYtm((s) => s.removePlaylist);
+  const removeTrack = useLibrary((s) => s.removeTrack);
+  const updateTrackMeta = useLibrary((s) => s.updateTrackMeta);
+
+  // ── sort + long-press track actions ──
+  type SortKey = 'NEWEST' | 'OLDEST' | 'MOST_PLAYED' | 'FAVS_FIRST' | 'TITLE' | 'ARTIST';
+  const SORTS: { id: SortKey; label: string }[] = [
+    { id: 'NEWEST', label: 'NEWEST FIRST' },
+    { id: 'OLDEST', label: 'OLDEST FIRST' },
+    { id: 'MOST_PLAYED', label: 'MOST PLAYED' },
+    { id: 'FAVS_FIRST', label: 'FAVOURITES FIRST' },
+    { id: 'TITLE', label: 'TITLE A–Z' },
+    { id: 'ARTIST', label: 'ARTIST A–Z' },
+  ];
+  const [sortKey, setSortKey] = useState<SortKey>('NEWEST');
+  const [sortOpen, setSortOpen] = useState(false);
+  const [playStats, setPlayStats] = useState<Record<string, { plays: number }>>({});
+  const [actionTrack, setActionTrack] = useState<LibraryTrack | null>(null);
+  const [editTrack, setEditTrack] = useState<LibraryTrack | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [pickTrack, setPickTrack] = useState<LibraryTrack | null>(null);
+  const [bulkPlaylistIds, setBulkPlaylistIds] = useState<string[] | null>(null);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [plLists, setPlLists] = useState<Playlist[]>([]);
+  const [newPlName, setNewPlName] = useState('');
+
+  useEffect(() => {
+    void btPlayer
+      .telemetryJson()
+      .then((j) => {
+        if (j) setPlayStats(JSON.parse(j) as Record<string, { plays: number }>);
+      })
+      .catch(() => {});
+  }, []);
+
+  const openPlaylistPicker = (t: LibraryTrack) => {
+    setBulkPlaylistIds(null);
+    setPickTrack(t);
+    setPlLists(getPlaylists());
+    setNewPlName('');
+  };
+
+  const createPlaylistWith = () => {
+    const name = newPlName.trim();
+    const addingMany = !!bulkPlaylistIds;
+    const ids = bulkPlaylistIds ?? (pickTrack ? [pickTrack.id] : []);
+    if (!name || ids.length === 0) return;
+    upsertPlaylist({
+      id: `pl-${Date.now().toString(36)}`,
+      name: name.toUpperCase(),
+      trackIds: ids,
+      updatedAt: Date.now(),
+    });
+    setNewPlName('');
+    setPickTrack(null);
+    if (addingMany) {
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+    }
+    setBulkPlaylistIds(null);
+  };
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const clearSelection = () => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setBulkPlaylistIds(null);
+  };
+
+  const openBulkPlaylist = () => {
+    const ids = filtered.filter((t) => selectedIds.has(t.id)).map((t) => t.id);
+    const first = tracks.find((t) => t.id === ids[0]);
+    if (!first || ids.length === 0) return;
+    setPickTrack(first);
+    setBulkPlaylistIds(ids);
+    setPlLists(getPlaylists());
+    setNewPlName('');
+  };
+
+  const queueSelected = () => {
+    const additions = filtered
+      .filter((t) => selectedIds.has(t.id) && !queue.some((q) => q.id === t.id))
+      .map((t) => ({ id: t.id, uri: t.uri, title: t.title, artist: t.artist, durationMs: t.durationMs }));
+    const next = [...queue, ...additions];
+    void btPlayer.setQueue(next, Math.max(0, playerIndex), positionMs);
+    usePlayer.getState().setQueue(next);
+    clearSelection();
+  };
+
+  const deleteSelected = () => {
+    const selected = filtered.filter((t) => selectedIds.has(t.id));
+    if (selected.length === 0) return;
+    Alert.alert('DELETE TRACKS', `Delete ${selected.length} selected file(s) from this device?`, [
+      { text: 'CANCEL', style: 'cancel' },
+      {
+        text: 'DELETE',
+        style: 'destructive',
+        onPress: () => {
+          void (async () => {
+            const results = await Promise.all(
+              selected.map(async (track) => ({ track, ok: await btPlayer.deleteMedia(track.uri).catch(() => false) }))
+            );
+            results.filter((r) => r.ok).forEach((r) => removeTrack(r.track.id));
+            const failed = results.filter((r) => !r.ok).length;
+            if (failed > 0) Alert.alert('DELETE', `${failed} file(s) could not be deleted.`);
+            clearSelection();
+          })();
+        },
+      },
+    ]);
+  };
+
+  const doDelete = async (t: LibraryTrack) => {
+    setActionTrack(null);
+    const ok = await btPlayer.deleteMedia(t.uri).catch(() => false);
+    if (ok) removeTrack(t.id);
+    else Alert.alert('DELETE', 'Could not delete this track (permission or file missing).');
+  };
+
+  const doSetRingtone = async (t: LibraryTrack) => {
+    setActionTrack(null);
+    const res = await btPlayer.setRingtone(t.uri).catch(() => 'FAILED: request error');
+    Alert.alert('RINGTONE', res === 'OK' ? `"${t.title}" is now your ringtone.` : res);
+  };
+
+  const openEditMeta = (t: LibraryTrack) => {
+    setEditTrack(t);
+    setEditTitle(t.title);
+    setEditArtist(t.artist);
+    setActionTrack(null);
+  };
+
+  const doSaveMeta = async () => {
+    if (!editTrack) return;
+    const title = editTitle.trim() || editTrack.title;
+    const artist = editArtist.trim() || editTrack.artist;
+    const ok = await btPlayer.editTrackMediaMeta(editTrack.id, title, artist).catch(() => false);
+    if (ok) updateTrackMeta(editTrack.id, title, artist);
+    setEditTrack(null);
+  };
 
   // Lazy folder map — only fetched when the FOLDERS chip is first used.
   useEffect(() => {
@@ -96,19 +244,50 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
   }, [folderMap, tracks]);
 
   /** <10ms filter over title/artist/filename — memoized per keystroke. */
+  // React Compiler cannot prove `out.sort` is a copy-safe mutation here; `out`
+  // is a fresh array and sorting does not mutate the library store.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const filtered = useMemo(() => {
     let base = tracks;
     if (mode === 'FAVORITES') base = base.filter((t) => favorites[t.id]);
     if (mode === 'FOLDERS' && folder) base = base.filter((t) => folderMap?.[t.id] === folder);
     const q = query.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        (t.filename ?? '').toLowerCase().includes(q)
-    );
-  }, [tracks, mode, folder, folderMap, favorites, query]);
+    const out = q
+      ? base.filter(
+          (t) =>
+            t.title.toLowerCase().includes(q) ||
+            t.artist.toLowerCase().includes(q) ||
+            (t.filename ?? '').toLowerCase().includes(q)
+        )
+      : base.slice();
+    switch (sortKey) {
+      case 'NEWEST':
+        out.sort((a, b) => b.createdAt - a.createdAt);
+        break;
+      case 'OLDEST':
+        out.sort((a, b) => a.createdAt - b.createdAt);
+        break;
+      case 'MOST_PLAYED':
+        out.sort(
+          (a, b) =>
+            (playStats[b.id]?.plays ?? 0) - (playStats[a.id]?.plays ?? 0) ||
+            a.title.localeCompare(b.title)
+        );
+        break;
+      case 'FAVS_FIRST':
+        out.sort(
+          (a, b) => (favorites[b.id] ? 1 : 0) - (favorites[a.id] ? 1 : 0) || a.title.localeCompare(b.title)
+        );
+        break;
+      case 'TITLE':
+        out.sort((a, b) => a.title.localeCompare(b.title));
+        break;
+      case 'ARTIST':
+        out.sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title));
+        break;
+    }
+    return out;
+  }, [tracks, mode, folder, folderMap, favorites, query, sortKey, playStats]);
 
   const playAt = (index: number) => {
     if (!filtered.length) return;
@@ -138,6 +317,8 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
     }
   };
 
+  // `filtered` is memoized above and treated read-only in this derivation.
+  // eslint-disable-next-line react-hooks/preserve-manual-memoization
   const railLetters = useMemo(() => {
     const set = new Set<string>();
     for (const t of filtered) {
@@ -145,7 +326,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
       set.add(/[A-Z]/.test(c) ? c : '#');
     }
     return [...set].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
-  }, [filtered]);
+  }, [filtered]); // eslint-disable-line react-hooks/preserve-manual-memoization
 
   const renderItem = ({ item, index }: { item: LibraryTrack; index: number }) => {
     const isCurrent = current?.id === item.id;
@@ -155,8 +336,18 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
       // recycled cells stuck at opacity 0 — the blank-gap bug (§1).
       <View>
         <Pressable
-          style={[styles.row, isCurrent && styles.rowActive]}
-          onPress={() => playAt(index)}
+          style={[
+            styles.row,
+            isCurrent && styles.rowActive,
+            selectedIds.has(item.id) && styles.rowSelected,
+          ]}
+          onPress={() => (selectionMode ? toggleSelected(item.id) : playAt(index))}
+          onLongPress={() => {
+            if (!selectionMode) {
+              setSelectionMode(true);
+              setSelectedIds(new Set([item.id]));
+            } else toggleSelected(item.id);
+          }}
         >
           <RowBadge track={item} active={isCurrent} index={index} />
           <View style={styles.rowMeta}>
@@ -168,11 +359,24 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
             </Text>
           </View>
           <Text style={styles.rowTime}>{fmt(item.durationMs)}</Text>
-          <Ionicons
-            name={queue.some((q) => q.id === item.id) ? 'list' : 'musical-note-outline'}
-            size={13}
-            color={colors.textFaint}
-          />
+          {selectionMode ? (
+            <Ionicons
+              name={selectedIds.has(item.id) ? 'checkmark-circle' : 'ellipse-outline'}
+              size={18}
+              color={selectedIds.has(item.id) ? colors.accent : colors.textFaint}
+            />
+          ) : (
+            <Ionicons
+              name={queue.some((q) => q.id === item.id) ? 'list' : 'musical-note-outline'}
+              size={13}
+              color={colors.textFaint}
+            />
+          )}
+          {!selectionMode ? (
+            <Pressable hitSlop={8} onPress={() => setActionTrack(item)} style={styles.heartBtn}>
+              <Ionicons name="ellipsis-horizontal" size={16} color={colors.textFaint} />
+            </Pressable>
+          ) : null}
           <Pressable hitSlop={8} onPress={() => toggleFavorite(item.id)} style={styles.heartBtn}>
             <Ionicons
               name={isFav ? 'heart' : 'heart-outline'}
@@ -187,21 +391,6 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
 
   return (
     <View style={styles.wrap}>
-      <View style={styles.toolbar}>
-        <Pressable style={styles.stageBtn} onPress={onOpenStage}>
-          <Ionicons name="disc-outline" size={15} color={colors.bg} />
-          <Text style={styles.stageBtnText}>STAGE</Text>
-        </Pressable>
-        <Pressable style={styles.dspBtn} onPress={onOpenDsp}>
-          <Ionicons name="options-outline" size={15} color={colors.cyan} />
-          <Text style={styles.dspBtnText}>PRO DSP</Text>
-        </Pressable>
-        <Pressable style={styles.scanBtn} onPress={() => void scanLibrary()}>
-          <Ionicons name="scan-outline" size={15} color={colors.text} />
-          <Text style={styles.scanBtnText}>{scanState === 'scanning' ? 'SCANNING…' : 'SCAN'}</Text>
-        </Pressable>
-      </View>
-
       {/* §3 search pill — filters title / artist / filename as you type */}
       <View style={styles.searchPill}>
         <Ionicons name="search" size={15} color={colors.textFaint} />
@@ -241,28 +430,65 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
           );
         })}
         <View style={styles.chipDivider} />
-        <View style={styles.chip}>
-          <Text style={styles.chipText}>GATE ≥ {minDuration}s</Text>
-        </View>
-        {excludeWhatsApp ? (
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>WA EXCLUDED</Text>
-          </View>
-        ) : null}
-        <View style={styles.chip}>
-          <Text style={styles.chipText}>{tracks.length} TRACKS</Text>
-        </View>
-        {excludedCount > 0 ? (
-          <View style={styles.chip}>
-            <Text style={styles.chipText}>{excludedCount} FILTERED</Text>
-          </View>
-        ) : null}
         {scanState === 'error' ? (
           <View style={[styles.chip, styles.chipError]}>
             <Text style={styles.chipTextError}>{(scanError ?? 'ERROR').toUpperCase()}</Text>
           </View>
         ) : null}
+        <Pressable style={styles.chip} onPress={() => void scanLibrary()}>
+          <Text style={styles.chipText}>{scanState === 'scanning' ? 'SCANNING…' : '↻ SCAN'}</Text>
+        </Pressable>
+        <Pressable style={[styles.chip, styles.sortChip]} onPress={() => setSortOpen(true)}>
+          <Ionicons name="swap-vertical-outline" size={12} color={colors.accent} />
+          <Text style={[styles.chipText, { color: colors.accent }]}>
+            {SORTS.find((s) => s.id === sortKey)?.label}
+          </Text>
+        </Pressable>
+        <Pressable style={styles.chip} onPress={() => setStatsOpen(true)}>
+          <Text style={styles.chipText}>STATS</Text>
+        </Pressable>
+        {mode !== 'PLAYLISTS' ? (
+          <Pressable
+            style={[styles.chip, selectionMode && styles.chipAccent]}
+            onPress={() => (selectionMode ? clearSelection() : setSelectionMode(true))}
+          >
+            <Text style={[styles.chipText, selectionMode && styles.chipTextAccent]}>
+              {selectionMode ? 'CANCEL SELECT' : 'SELECT'}
+            </Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
+
+      {selectionMode ? (
+        <View style={styles.bulkBar}>
+          <Text style={styles.bulkCount}>{selectedIds.size} SELECTED</Text>
+          <Pressable
+            style={styles.bulkAction}
+            onPress={() => setSelectedIds(new Set(filtered.map((t) => t.id)))}
+          >
+            <Text style={styles.bulkActionText}>ALL</Text>
+          </Pressable>
+          <Pressable style={styles.bulkAction} onPress={queueSelected} disabled={selectedIds.size === 0}>
+            <Text style={styles.bulkActionText}>QUEUE</Text>
+          </Pressable>
+          <Pressable
+            style={styles.bulkAction}
+            onPress={() => {
+              filtered.filter((t) => selectedIds.has(t.id)).forEach((t) => toggleFavorite(t.id));
+              clearSelection();
+            }}
+            disabled={selectedIds.size === 0}
+          >
+            <Text style={styles.bulkActionText}>FAV</Text>
+          </Pressable>
+          <Pressable style={styles.bulkAction} onPress={openBulkPlaylist} disabled={selectedIds.size === 0}>
+            <Text style={styles.bulkActionText}>PLAYLIST</Text>
+          </Pressable>
+          <Pressable style={[styles.bulkAction, styles.bulkDelete]} onPress={deleteSelected} disabled={selectedIds.size === 0}>
+            <Text style={[styles.bulkActionText, { color: colors.danger }]}>DELETE</Text>
+          </Pressable>
+        </View>
+      ) : null}
 
       {/* §3 folder sub-chips */}
       {mode === 'FOLDERS' ? (
@@ -288,6 +514,12 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
         </ScrollView>
       ) : null}
 
+      {mode !== 'PLAYLISTS' && tracks.length > 0 ? (
+        <Text style={styles.listStatus}>
+          {filtered.length} TRACKS · {SORTS.find((s) => s.id === sortKey)?.label}
+        </Text>
+      ) : null}
+
       {mode === 'PLAYLISTS' ? (
         <PlaylistArranger />
       ) : scanState === 'scanning' && tracks.length === 0 ? (
@@ -310,6 +542,7 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
             data={filtered}
             keyExtractor={(t) => t.id}
             renderItem={renderItem}
+            extraData={{ selectionMode, selectedIds }}
             contentContainerStyle={styles.listContent}
           />
           {/* §3 right-edge A–Z rail */}
@@ -359,6 +592,229 @@ export function MusicScreen({ onOpenStage, onOpenDsp }: Props) {
           onSync={(pl) => void syncSaved(pl)}
           onRemove={removePlaylist}
         />
+      ) : null}
+
+      {/* long-press actions — add to playlist · favourite · delete */}
+      {actionTrack ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setActionTrack(null)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setActionTrack(null)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle} numberOfLines={1}>
+                {actionTrack.title}
+              </Text>
+              <Text style={styles.actSub} numberOfLines={1}>
+                {actionTrack.artist} · {fmt(actionTrack.durationMs)}
+              </Text>
+              <Pressable
+                style={styles.actRow}
+                onPress={() => openPlaylistPicker(actionTrack)}
+              >
+                <Ionicons name="add-circle-outline" size={20} color={colors.accent} />
+                <Text style={styles.actRowText}>ADD TO PLAYLIST</Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => openEditMeta(actionTrack)}>
+                <Ionicons name="create-outline" size={20} color={colors.accent} />
+                <Text style={styles.actRowText}>EDIT TITLE / ARTIST</Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => void doSetRingtone(actionTrack)}>
+                <Ionicons name="notifications-outline" size={20} color={colors.cyan} />
+                <Text style={styles.actRowText}>SET AS RINGTONE</Text>
+              </Pressable>
+              <Pressable
+                style={styles.actRow}
+                onPress={() => {
+                  toggleFavorite(actionTrack.id);
+                  setActionTrack(null);
+                }}
+              >
+                <Ionicons
+                  name={favorites[actionTrack.id] ? 'heart' : 'heart-outline'}
+                  size={20}
+                  color={colors.accent}
+                />
+                <Text style={styles.actRowText}>
+                  {favorites[actionTrack.id] ? 'REMOVE FAVORITE' : 'ADD FAVORITE'}
+                </Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => void doDelete(actionTrack)}>
+                <Ionicons name="trash-outline" size={20} color={colors.danger} />
+                <Text style={[styles.actRowText, { color: colors.danger }]}>DELETE FROM DEVICE</Text>
+              </Pressable>
+              <Pressable style={styles.actRow} onPress={() => setActionTrack(null)}>
+                <Ionicons name="close-circle-outline" size={20} color={colors.textDim} />
+                <Text style={styles.actRowText}>CANCEL</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      {/* playlist chooser — pick an existing playlist or create one */}
+      {pickTrack ? (
+        <Modal visible animationType="slide" transparent onRequestClose={() => setPickTrack(null)}>
+          <View style={styles.actBackdrop}>
+            <View style={[styles.actCard, { maxHeight: '76%' }]}>
+              <View style={styles.actHeadRow}>
+                <Text style={styles.actTitle} numberOfLines={1}>
+                  ADD {bulkPlaylistIds?.length ?? 1} TRACKS TO PLAYLIST
+                </Text>
+                <Pressable hitSlop={8} onPress={() => setPickTrack(null)}>
+                  <Ionicons name="close" size={22} color={colors.textDim} />
+                </Pressable>
+              </View>
+              <Text style={styles.actSub} numberOfLines={1}>
+                {bulkPlaylistIds ? `${bulkPlaylistIds.length} selected tracks` : pickTrack.title}
+              </Text>
+              <View style={styles.createRow}>
+                <TextInput
+                  value={newPlName}
+                  onChangeText={setNewPlName}
+                  placeholder="NEW PLAYLIST NAME…"
+                  placeholderTextColor={colors.textFaint}
+                  style={styles.createInput}
+                />
+                <Pressable style={styles.createBtn} onPress={createPlaylistWith}>
+                  <Text style={styles.createBtnText}>CREATE</Text>
+                </Pressable>
+              </View>
+              <ScrollView style={{ maxHeight: 340 }}>
+                {plLists.length === 0 ? (
+                  <Text style={styles.actEmpty}>NO PLAYLISTS YET — CREATE ONE ABOVE</Text>
+                ) : (
+                  plLists.map((pl) => (
+                    <Pressable
+                      key={pl.id}
+                      style={styles.actRow}
+                      onPress={() => {
+                        if (!pickTrack) return;
+                        const idsToAdd = bulkPlaylistIds ?? [pickTrack.id];
+                        const merged = [...pl.trackIds, ...idsToAdd.filter((id) => !pl.trackIds.includes(id))];
+                        upsertPlaylist({ ...pl, trackIds: merged, updatedAt: Date.now() });
+                        setPickTrack(null);
+                        setBulkPlaylistIds(null);
+                        clearSelection();
+                      }}
+                    >
+                      <Ionicons name="list-outline" size={20} color={colors.cyan} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.actRowText}>{pl.name.toUpperCase()}</Text>
+                        <Text style={styles.actSub}>{pl.trackIds.length} TRACKS</Text>
+                      </View>
+                      {pickTrack && (bulkPlaylistIds ?? [pickTrack.id]).every((id) => pl.trackIds.includes(id)) ? (
+                        <Ionicons name="checkmark-circle" size={18} color={colors.success} />
+                      ) : null}
+                    </Pressable>
+                  ))
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
+
+      {/* sort menu */}
+      {sortOpen ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setSortOpen(false)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setSortOpen(false)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle}>SORT MUSIC BY</Text>
+              {SORTS.map((s) => (
+                <Pressable
+                  key={s.id}
+                  style={styles.actRow}
+                  onPress={() => {
+                    setSortKey(s.id);
+                    setSortOpen(false);
+                  }}
+                >
+                  <Ionicons
+                    name={sortKey === s.id ? 'radio-button-on' : 'radio-button-off'}
+                    size={18}
+                    color={sortKey === s.id ? colors.accent : colors.textFaint}
+                  />
+                  <Text style={[styles.actRowText, sortKey === s.id && { color: colors.accent }]}>
+                    {s.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      {/* edit title / artist — writes through MediaStore */}
+      {editTrack ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setEditTrack(null)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setEditTrack(null)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle}>EDIT TRACK</Text>
+              <Text style={styles.actSub} numberOfLines={1}>
+                {editTrack.filename}
+              </Text>
+              <TextInput
+                value={editTitle}
+                onChangeText={setEditTitle}
+                placeholder="TITLE"
+                placeholderTextColor={colors.textFaint}
+                style={styles.createInput}
+              />
+              <View style={{ height: 8 }} />
+              <TextInput
+                value={editArtist}
+                onChangeText={setEditArtist}
+                placeholder="ARTIST"
+                placeholderTextColor={colors.textFaint}
+                style={styles.createInput}
+              />
+              <Pressable style={styles.editSaveBtn} onPress={() => void doSaveMeta()}>
+                <Text style={styles.createBtnText}>SAVE</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
+      ) : null}
+
+      {/* playback stats — top tracks by play count */}
+      {statsOpen ? (
+        <Modal visible animationType="fade" transparent onRequestClose={() => setStatsOpen(false)}>
+          <Pressable style={styles.actBackdrop} onPress={() => setStatsOpen(false)}>
+            <Pressable style={styles.actCard} onPress={() => {}}>
+              <Text style={styles.actTitle}>PLAYBACK STATS</Text>
+              {(() => {
+                const entries = Object.entries(playStats).sort(
+                  (a, b) => b[1].plays - a[1].plays
+                );
+                const total = entries.reduce((sum, [, v]) => sum + v.plays, 0);
+                return (
+                  <>
+                    <Text style={styles.actSub}>
+                      {total} PLAYS · {entries.length} TRACKS PLAYED
+                    </Text>
+                    {entries.length === 0 ? (
+                      <Text style={styles.actEmpty}>NO PLAYS RECORDED YET — PLAY SOMETHING</Text>
+                    ) : (
+                      entries.slice(0, 8).map(([id, v], i) => {
+                        const t = tracks.find((x) => x.id === id);
+                        return (
+                          <View key={id} style={styles.statRow}>
+                            <Text style={styles.statRank}>{i + 1}</Text>
+                            <Text style={styles.statTitle} numberOfLines={1}>
+                              {(t?.title ?? id).toUpperCase()}
+                            </Text>
+                            <Text style={styles.statPlays}>{v.plays}×</Text>
+                          </View>
+                        );
+                      })
+                    )}
+                  </>
+                );
+              })()}
+              <Pressable style={styles.editSaveBtn} onPress={() => setStatsOpen(false)}>
+                <Text style={styles.createBtnText}>CLOSE</Text>
+              </Pressable>
+            </Pressable>
+          </Pressable>
+        </Modal>
       ) : null}
     </View>
   );
@@ -593,42 +1049,6 @@ function YtmImportSheet(props: {
 
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
-  toolbar: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, marginBottom: 8 },
-  stageBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.accent,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-  },
-  stageBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.5, color: colors.bg },
-  dspBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.cyanSoft,
-    borderWidth: 1,
-    borderColor: colors.cyan,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-  },
-  dspBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.5, color: colors.cyan },
-  scanBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    marginLeft: 'auto',
-  },
-  scanBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.2, color: colors.text },
 
   searchPill: {
     flexDirection: 'row',
@@ -667,6 +1087,83 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: fonts.bodyMedium, fontSize: 11.5, letterSpacing: 0.8, color: colors.textDim },
   chipTextAccent: { fontFamily: fonts.bodyBold, fontSize: 11.5, letterSpacing: 0.8, color: colors.bg },
   chipTextError: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: colors.danger },
+  sortChip: { borderColor: colors.accent },
+
+  actBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 7, 9, 0.86)',
+    justifyContent: 'center',
+    paddingHorizontal: 26,
+  },
+  actCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 12,
+  },
+  actHeadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  actTitle: { fontFamily: fonts.mono, fontSize: 12, letterSpacing: 1.4, color: colors.text, flex: 1 },
+  actSub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginTop: 4, marginBottom: 8 },
+  actRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 13,
+    borderTopWidth: 1,
+    borderTopColor: colors.hairline,
+  },
+  actRowText: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text, flex: 1 },
+  actEmpty: { fontFamily: fonts.monoRegular, fontSize: 10.5, color: colors.textFaint, paddingVertical: 14, textAlign: 'center' },
+  createRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
+  createInput: {
+    flex: 1,
+    fontFamily: fonts.monoRegular,
+    fontSize: 12,
+    color: colors.text,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  createBtn: {
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+  },
+  createBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.bg },
+  editSaveBtn: {
+    marginTop: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+    paddingVertical: 13,
+  },
+  listStatus: {
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 1.3,
+    color: colors.textFaint,
+    paddingHorizontal: 18,
+    paddingBottom: 6,
+  },
+  statRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    borderTopWidth: 1,
+    borderTopColor: colors.hairline,
+  },
+  statRank: { fontFamily: fonts.mono, fontSize: 11, color: colors.accent, width: 18, textAlign: 'center' },
+  statTitle: { flex: 1, fontFamily: fonts.bodyMedium, fontSize: 13, color: colors.text },
+  statPlays: { fontFamily: fonts.mono, fontSize: 11, color: colors.textDim },
 
   listArea: { flex: 1, flexDirection: 'row' },
   listContent: { paddingHorizontal: 16, paddingRight: 26, paddingBottom: 120 },
@@ -694,6 +1191,22 @@ const styles = StyleSheet.create({
     borderBottomColor: colors.hairline,
   },
   rowActive: { backgroundColor: 'transparent' },
+  rowSelected: { backgroundColor: 'rgba(255,107,0,0.12)', borderColor: colors.accent },
+  bulkBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.hairline,
+  },
+  bulkCount: { fontFamily: fonts.mono, fontSize: 10, color: colors.textDim, marginRight: 'auto' },
+  bulkAction: { borderWidth: 1, borderColor: colors.hairline, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 7 },
+  bulkDelete: { borderColor: colors.danger },
+  bulkActionText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 0.8, color: colors.text },
   badge: {
     width: 56,
     height: 56,

@@ -6,6 +6,8 @@ import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
 import { useVideo } from '../stores/videoStore';
 import { pushHistory, regenerateAutoFavorites } from '../stores/playlistStore';
 import { applyOutputProfile, getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
+import { effectiveEqGains, effectiveVolumePercent, resetTrackAudioAnalysis, sampleAdaptiveEq, sampleTrackGain } from '../services/audioEnhancement';
+import { monitorHearingExposure } from '../services/hearingProtection';
 
 let engineStarted = false;
 
@@ -34,7 +36,6 @@ export function useEngineBootstrap(): void {
         const set = useSettings.getState().set;
         if (st) {
           set('youtubeConnected', !!st.youtube);
-          set('tiktokConnected', !!st.tiktok);
         }
       })
       .catch(() => {});
@@ -94,6 +95,8 @@ function subscribeAll(): () => void {
       // Midnight rollover check — only hits native when 24h stale.
       void regenerateAutoFavorites().catch(() => {});
       usePlayer.getState().setCurrent(track);
+      resetTrackAudioAnalysis(track.id);
+      btPlayer.dspSetAutoLevelDb(0);
     })
   );
 
@@ -127,6 +130,16 @@ function subscribeAll(): () => void {
       const bins = e.bins;
       pushFft(bins);
       updateKickAverage(getFft());
+      const trackId = usePlayer.getState().current?.id;
+      const settings = useSettings.getState();
+      if (trackId && settings.autoLoudnessEnabled) {
+        const gain = sampleTrackGain(trackId, bins);
+        if (gain != null) btPlayer.dspSetAutoLevelDb(20 * Math.log10(gain));
+      }
+      if (settings.autoEqEnabled) {
+        const liveEq = sampleAdaptiveEq(bins, settings.autoEqStrength);
+        if (liveEq) btPlayer.dspSetEq(effectiveEqGains(settings, getCurrentOutputKind(), liveEq));
+      }
     })
   );
 
@@ -150,17 +163,28 @@ function subscribeAll(): () => void {
   // crossfade + volume from settings → native
   const s = useSettings.getState();
   btPlayer.setCrossfadeSeconds(s.crossfadeSeconds);
-  btPlayer.setVolume(s.volumePercent);
+  btPlayer.setVolume(effectiveVolumePercent(s.volumePercent, s.hearingProtectionEnabled, s.hearingProtectionLimitPercent));
   btPlayer.dspSetLimiter(s.limiterThresholdDb, 1, 60);
+  btPlayer.dspSetAutoLevelDb(0);
   pushDspSettings();
+  const hearingMonitor = setInterval(() => {
+    void monitorHearingExposure(usePlayer.getState().playing);
+  }, 60_000);
+  const unsubscribeSettings = useSettings.subscribe((next, prev) => {
+    if (next.volumePercent !== prev.volumePercent || next.hearingProtectionEnabled !== prev.hearingProtectionEnabled || next.hearingProtectionLimitPercent !== prev.hearingProtectionLimitPercent) {
+      btPlayer.setVolume(effectiveVolumePercent(next.volumePercent, next.hearingProtectionEnabled, next.hearingProtectionLimitPercent));
+    }
+    if (next.autoLoudnessEnabled !== prev.autoLoudnessEnabled && !next.autoLoudnessEnabled) btPlayer.dspSetAutoLevelDb(0);
+    if (next.activePreset !== prev.activePreset || next.customEq !== prev.customEq || next.adaptiveSound !== prev.adaptiveSound || next.autoEqEnabled !== prev.autoEqEnabled || next.autoEqStrength !== prev.autoEqStrength) pushDspSettings();
+  });
 
-  return () => unsubs.forEach((u) => u.remove());
+  return () => { clearInterval(hearingMonitor); unsubscribeSettings(); unsubs.forEach((u) => u.remove()); };
 }
 
 /** Push current EQ/knob state into the native DSP chain. */
 export function pushDspSettings(): void {
   const s = useSettings.getState();
-  const gains = s.activePreset === 'custom' ? s.customEq : presetGains(s.activePreset);
+  const gains = effectiveEqGains(s, getCurrentOutputKind());
   btPlayer.dspSetEq(gains);
   btPlayer.dspSetKnob('subBass', s.subBass);
   btPlayer.dspSetKnob('widener', s.widener);

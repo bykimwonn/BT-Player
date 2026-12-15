@@ -55,6 +55,9 @@ class DspEngine private constructor(private val context: Context) {
   var preAmpPercent: Float = 0f                             // 0–100 → 0–600 mB
     private set
   var volumeBoostMb: Float = 0f                             // from volume > 100%
+  var autoLevelDb: Float = 0f                               // bounded track normalization attenuation
+  private val gainRampHandler = android.os.Handler(android.os.Looper.getMainLooper())
+  private var gainRampToken = 0
   var nightCinemaEnabled: Boolean = false
     private set
   var speakerSafeActive: Boolean = false
@@ -184,6 +187,23 @@ class DspEngine private constructor(private val context: Context) {
   }
 
   @Synchronized
+  fun setAutoLevelDb(db: Float) {
+    val from = autoLevelDb
+    val to = db.coerceIn(-5f, 0f)
+    val token = ++gainRampToken
+    // Short bounded envelope over 400 ms, so track changes do not cause a gain step.
+    for (step in 1..8) {
+      gainRampHandler.postDelayed({
+        synchronized(this) {
+          if (token != gainRampToken) return@synchronized
+          autoLevelDb = from + (to - from) * (step / 8f)
+          applyLoudness()
+        }
+      }, step * 50L)
+    }
+  }
+
+  @Synchronized
   fun setNightCinema(enabled: Boolean) {
     nightCinemaEnabled = enabled
     val dp = dynamics ?: return
@@ -289,9 +309,9 @@ class DspEngine private constructor(private val context: Context) {
   private fun applyLoudness() {
     val lx = loudness ?: return
     try {
-      val targetMb = (preAmpPercent / 100f * 600f + volumeBoostMb).coerceIn(0f, 1000f)
+      val targetMb = (preAmpPercent / 100f * 600f + volumeBoostMb + autoLevelDb * 100f).coerceIn(-500f, 1000f)
       lx.setTargetGain(targetMb.toInt())
-      lx.setEnabled(targetMb > 0f)
+      lx.setEnabled(targetMb != 0f)
     } catch (e: Throwable) {
       Log.w(TAG, "applyLoudness failed", e)
     }
