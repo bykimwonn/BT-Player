@@ -644,3 +644,187 @@ Note: Recompile with -Xlint:deprecation for details.
 > Task :expo-modules-core:processReleaseNavigationResources
 > Task :expo-modules-core:parseReleaseLocalResources
 > Task :expo-modules-core:generateReleaseRFile
+> Task :expo-modules-core:compileReleaseKotlin
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/CppType.kt:42:23 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/JavaCallback.kt:38:10 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/JavaCallback.kt:96:45 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:49:15 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:64:30 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:66:14 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:74:39 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:75:7 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:80:37 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:86:47 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:92:23 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:92:43 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:95:41 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/jni/NativeArrayBuffer.kt:105:14 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ColorCompat.kt:115:5 This annotation is currently applied to the value parameter only, but in the future it will also be applied to field.
+- To opt in to applying to both value parameter and field, add '-Xannotation-default-target=param-property' to your compiler arguments.
+- To keep applying to the value parameter only, use the '@param:' annotation target.
+
+See https://youtrack.jetbrains.com/issue/KT-73255 for more details.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:7:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:245:55 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/JSTypeConverter.kt:247:19 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ReturnType.kt:6:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/ReturnType.kt:45:5 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/TypeConverterProvider.kt:19:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/types/TypeConverterProvider.kt:254:7 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+
+> Task :expo-modules-core:javaPreCompileRelease
+
+> Task :expo-modules-core:compileReleaseJavaWithJavac
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+
+> Task :expo-modules-core:bundleLibCompileToJarRelease
+
+> Task :bt-player-core:compileReleaseKotlin
+CFG-ERR: TypedResolveException: Could not resolve all files for configuration ':bt-player-core:releaseCompileClasspath'. <<< ArtifactSelectionException: The consumer was configured to find a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm'. However we cannot choose between the following variants of project :expo-modules-core:
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-classes-jar declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-classes-jar' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+          - Provides its elements packaged as a jar but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-lint declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-lint' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+          - Provides its elements packaged as a jar but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-lint-local-aar declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-lint-local-aar' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-manifest declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-manifest' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-renderscript declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-renderscript' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant android-symbol-with-package-name declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'android-symbol-with-package-name' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant jar declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'jar' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+          - Provides its elements packaged as a jar but the consumer didn't ask for it
+  - Configuration ':expo-modules-core:releaseApiElements' variant r-class-jar declares a library for use during compile-time, preferably optimized for Android, as well as attribute 'com.android.build.api.attributes.AgpVersionAttr' with value '9.2.1', attribute 'com.android.build.api.attributes.BuildTypeAttr' with value 'release', attribute 'org.jetbrains.kotlin.platform.type' with value 'androidJvm':
+      - Unmatched attributes:
+          - Provides attribute 'artifactType' with value 'r-class-jar' but the consumer didn't ask for it
+          - Provides attribute 'com.android.build.gradle.internal.attributes.VariantAttr' with value 'release' but the consumer didn't ask for it
+          - Provides its elements packaged as a jar but the consumer didn't ask for it
+KCP-M getPluginClasspath total=3 mlkit=[]
+KCP-M getSerializedCompilerArgumentsIgnoreClasspathIssues total=13 mlkit=[]
+KCP-M getLibraries total=75 mlkit=[]
+JARCHK translate-17.0.3-api.jar exists=true len=1071936 entries=682 mlkitSample=[com/google/mlkit/nl/translate/R$raw.class:293, com/google/mlkit/nl/translate/R$xml.class:298, com/google/mlkit/nl/translate/R.class:279, com/google/android/gms/internal/mlkit_translate/zza.class:742, com/google/android/gms/internal/mlkit_translate/zzaa.class:976, com/google/android/gms/internal/mlkit_translate/zzab.class:1201]
+JARCHK language-id-17.0.6-api.jar exists=true len=27772 entries=19 mlkitSample=[com/google/mlkit/nl/languageid/bundled/R.class:155, com/google/android/gms/internal/mlkit_language_id_bundled/zba.class:173, com/google/android/gms/internal/mlkit_language_id_bundled/zbb.class:554, com/google/android/gms/internal/mlkit_language_id_bundled/zbc.class:1926, com/google/android/gms/internal/mlkit_language_id_bundled/zbd.class:2333, com/google/android/gms/internal/mlkit_language_id_bundled/zbe.class:1055]
+JARCHK language-id-common-16.1.0-api.jar exists=true len=550289 entries=355 mlkitSample=[com/google/mlkit/nl/languageid/R.class:147, com/google/android/gms/internal/mlkit_language_id_common/zza.class:179, com/google/android/gms/internal/mlkit_language_id_common/zzaa.class:2209, com/google/android/gms/internal/mlkit_language_id_common/zzab.class:1531, com/google/android/gms/internal/mlkit_language_id_common/zzac.class:783, com/google/android/gms/internal/mlkit_language_id_common/zzad.class:2338]
+JARCHK common-18.11.0-api.jar exists=true len=952119 entries=627 mlkitSample=[com/google/mlkit/common/R.class:140, com/google/android/gms/internal/mlkit_common/zza.class:494, com/google/android/gms/internal/mlkit_common/zzaa.class:540, com/google/android/gms/internal/mlkit_common/zzab.class:2292, com/google/android/gms/internal/mlkit_common/zzac.class:1101, com/google/android/gms/internal/mlkit_common/zzad.class:595]
+KCP-M getClasspathSnapshotProperties total=1 mlkit=[]
+KCP-M getDefaultCompilerClasspath$kotlin_gradle_plugin_common total=7 mlkit=[]
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt:53:8 Annotation 'androidx.media3.common.util.UnstableApi' is not annotated with '@RequiresOptIn'. '@OptIn' has no effect.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt:300:40 Java type mismatch: inferred type is 'Nothing?', but 'String' was expected.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt:301:42 Java type mismatch: inferred type is 'Nothing?', but 'String' was expected.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt:630:61 'static field TYPE_OTHER: Int' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/DspEngine.kt:7:8 'class Virtualizer : AudioEffect' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/DspEngine.kt:42:28 'class Virtualizer : AudioEffect' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/DspEngine.kt:90:21 'constructor(p0: Int, p1: Int): Virtualizer' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/DspEngine.kt:166:9 'fun setStrength(p0: Short): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/DspEngine.kt:311:9 'fun setStrength(p0: Short): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/modules/bt-player-core/android/src/main/java/com/btplayer/core/TelemetryStore.kt:52:7 Type argument for reified type parameter 'T' was inferred to the intersection of ['Comparable<*>' & 'Serializable']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged. This will become an error in a future release.
+
+> Task :bt-player-core:javaPreCompileRelease
+> Task :bt-player-core:compileReleaseJavaWithJavac NO-SOURCE
+> Task :bt-player-core:bundleLibCompileToJarRelease
+> Task :expo:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo:generateReleaseResources
+> Task :expo:packageReleaseResources
+> Task :expo:processReleaseNavigationResources
+> Task :expo:parseReleaseLocalResources
+> Task :expo:generateReleaseRFile
+> Task :expo-constants:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-constants:generateReleaseResources
+> Task :expo-constants:packageReleaseResources
+> Task :expo-constants:processReleaseNavigationResources
+> Task :expo-constants:parseReleaseLocalResources
+> Task :expo-constants:generateReleaseRFile
+> Task :expo-constants:compileReleaseKotlin
+> Task :expo-constants:javaPreCompileRelease
+> Task :expo-constants:compileReleaseJavaWithJavac NO-SOURCE
+> Task :expo-constants:bundleLibCompileToJarRelease
+> Task :expo-dom-webview:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-dom-webview:generateReleaseResources
+> Task :expo-dom-webview:packageReleaseResources
+> Task :expo-dom-webview:processReleaseNavigationResources
+> Task :expo-dom-webview:parseReleaseLocalResources
+> Task :expo-dom-webview:generateReleaseRFile
+
+> Task :expo-dom-webview:compileReleaseKotlin
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/@expo/dom-webview/android/src/main/java/expo/modules/webview/DomWebView.kt:200:16 'var allowFileAccessFromFileURLs: Boolean' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/@expo/dom-webview/android/src/main/java/expo/modules/webview/DomWebView.kt:254:18 'fun executeOnJavaScriptThread(runnable: Runnable): Unit' is deprecated. Use RuntimeContext.schedule instead.
+
+> Task :expo-dom-webview:javaPreCompileRelease
+> Task :expo-dom-webview:compileReleaseJavaWithJavac NO-SOURCE
+> Task :expo-dom-webview:bundleLibCompileToJarRelease
+> Task :expo-log-box:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :expo-log-box:generateReleaseBuildConfig
+> Task :expo-log-box:generateReleaseResources
+> Task :expo-log-box:packageReleaseResources
+> Task :expo-log-box:processReleaseNavigationResources
+> Task :expo-log-box:parseReleaseLocalResources
+> Task :expo-log-box:generateReleaseRFile
+> Task :expo-log-box:compileReleaseKotlin
+> Task :expo-log-box:javaPreCompileRelease
+> Task :expo-log-box:compileReleaseJavaWithJavac
+> Task :expo-log-box:bundleLibCompileToJarRelease
+
+> Task :expo:compileReleaseKotlin
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/ExpoModulesPackage.kt:34:16 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/ReactActivityDelegateWrapper.kt:22:8 'class ReactInstanceManager : Any' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/ReactActivityDelegateWrapper.kt:103:16 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/ReactActivityDelegateWrapper.kt:103:43 'class ReactInstanceManager : Any' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/ReactActivityDelegateWrapper.kt:104:21 'val reactInstanceManager: ReactInstanceManager' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt:15:8 'class NativeArrayBuffer : Destructible' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt:33:39 'constructor(reactContext: ReactContext): ForwardingCookieHandler' is deprecated. Use the default constructor.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/fetch/ExpoFetchModule.kt:117:27 'constructor(byteBuffer: ByteBuffer): NativeArrayBuffer' is deprecated. Use ArrayBuffer instead.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/fetch/NativeResponse.kt:45:16 This declaration overrides a deprecated member but is not marked as deprecated itself. Add the '@Deprecated' annotation or suppress the diagnostic.
+w: file:///home/runner/work/BT-Player/BT-Player/node_modules/expo/android/src/main/java/expo/modules/fetch/NativeResponse.kt:47:11 'fun deallocate(): Unit' is deprecated. Use sharedObjectDidRelease() instead.
+
+> Task :expo:javaPreCompileRelease
+> Task :expo:compileReleaseJavaWithJavac NO-SOURCE
+> Task :expo:bundleLibRuntimeToDirRelease
+> Task :expo-modules-core:bundleLibRuntimeToDirRelease
+> Task :react-native-worklets:bundleLibRuntimeToDirRelease
+> Task :shopify_react-native-skia:generateReleaseBuildConfig
+> Task :shopify_react-native-skia:generateReleaseResources
+> Task :shopify_react-native-skia:packageReleaseResources
+> Task :shopify_react-native-skia:processReleaseNavigationResources
+> Task :shopify_react-native-skia:parseReleaseLocalResources
+> Task :shopify_react-native-skia:generateReleaseRFile
+> Task :shopify_react-native-skia:javaPreCompileRelease
+
+> Task :shopify_react-native-skia:compileReleaseJavaWithJavac
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: /home/runner/work/BT-Player/BT-Player/node_modules/@shopify/react-native-skia/android/src/main/java/com/reactnative/skia/SkiaPictureViewManager.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :shopify_react-native-skia:bundleLibRuntimeToDirRelease
+> Task :expo-log-box:bundleLibRuntimeToDirRelease
+> Task :expo-dom-webview:bundleLibRuntimeToDirRelease
+> Task :bt-player-core:bundleLibRuntimeToDirRelease
+> Task :expo-constants:bundleLibRuntimeToDirRelease
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:generateReleaseBuildConfig
+
+> Task :app:createBundleReleaseJsAndAssets
+Using src/app as the root directory for Expo Router.
+Starting Metro Bundler
+
