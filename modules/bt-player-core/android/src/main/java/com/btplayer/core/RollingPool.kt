@@ -337,6 +337,7 @@ object RollingPool {
         .put("lastRefillAt", prefs.getLong("lastRefillAt", 0L))
         .put("lastRefillNote", prefs.getString("lastRefillNote", "") ?: "")
         .put("lastDownloadError", prefs.getString("lastDownloadError", "") ?: "")
+        .put("lastFailedCandidate", prefs.getString("lastFailedCandidate", "") ?: "")
         .toString()
     } catch (t: Throwable) {
       Log.w(TAG, "statusJson failed", t)
@@ -576,7 +577,14 @@ object RollingPool {
     return processed
   }
 
-  private data class Row(val videoId: String, val url: String)
+  private data class Row(
+    val videoId: String,
+    val url: String,
+    val title: String = "Untitled",
+    val creator: String = "Unknown",
+    val topic: String = "For You",
+    val durationMs: Long = 0L
+  )
 
   private fun claimNext(): Row? {
     return try {
@@ -585,12 +593,17 @@ object RollingPool {
       try {
         var row: Row? = null
         db.rawQuery(
-          "SELECT video_id, stream_url FROM rolling_feed_pool " +
+          "SELECT video_id, stream_url, title, creator, topic_tag, duration_ms FROM rolling_feed_pool " +
             "WHERE status='$STATUS_QUEUED' AND attempts<$MAX_ATTEMPTS " +
             "ORDER BY feed_index ASC LIMIT 1",
           null
         ).use { c ->
-          if (c.moveToFirst()) row = Row(c.getString(0), c.getString(1))
+          if (c.moveToFirst()) {
+            row = Row(
+              c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+              c.getString(4), c.getLong(5)
+            )
+          }
         }
         val claimed = row ?: null
         if (claimed != null) {
@@ -683,8 +696,16 @@ object RollingPool {
     } catch (t: Throwable) {
       Log.w(TAG, "download failed for ${row.videoId}: ${t.message}")
       try {
+        val failedCandidate = JSONObject()
+          .put("videoId", row.videoId)
+          .put("title", row.title)
+          .put("creator", row.creator)
+          .put("topic", row.topic)
+          .put("durationMs", row.durationMs)
+          .toString()
         prefs.edit()
           .putString("lastDownloadError", "${row.videoId}: ${t.message}")
+          .putString("lastFailedCandidate", failedCandidate)
           .putLong("lastDownloadAt", System.currentTimeMillis())
           .apply()
       } catch (_: Throwable) {
@@ -715,6 +736,13 @@ object RollingPool {
         "video_id=?",
         arrayOf(videoId)
       )
+      try {
+        val failed = prefs.getString("lastFailedCandidate", "") ?: ""
+        if (failed.isNotEmpty() && JSONObject(failed).optString("videoId") == videoId) {
+          prefs.edit().remove("lastFailedCandidate").remove("lastDownloadError").apply()
+        }
+      } catch (_: Throwable) {
+      }
     } catch (t: Throwable) {
       Log.w(TAG, "finalizeRow failed", t)
     }

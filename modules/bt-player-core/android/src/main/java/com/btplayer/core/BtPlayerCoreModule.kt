@@ -21,6 +21,7 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import androidx.media3.session.MediaSessionService
+import org.json.JSONObject
 
 /**
  * BT Player native core: unified playback engine, DSP chain, FFT visualizer,
@@ -1002,11 +1003,39 @@ class BtPlayerCoreModule : Module() {
       conn.requestMethod = "POST"
       conn.doOutput = true
       conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+      conn.setRequestProperty("Accept", "application/json")
+      conn.setRequestProperty("Origin", "https://www.youtube.com")
+      conn.setRequestProperty("Referer", "https://www.youtube.com/")
+      conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+      // Keep the request headers aligned with the InnerTube client in the JSON
+      // body. A generic Chrome UA paired with an ANDROID client payload can
+      // return playability errors or stream URLs that the download client gets
+      // rejected for (HTTP 403).
+      val client = try {
+        JSONObject(body).optJSONObject("context")?.optJSONObject("client")
+      } catch (_: Throwable) {
+        null
+      }
+      val clientName = client?.optString("clientName", "WEB") ?: "WEB"
+      val clientVersion = client?.optString("clientVersion", "") ?: ""
+      val clientCode = when (clientName) {
+        "ANDROID" -> "3"
+        "IOS" -> "5"
+        "MWEB" -> "2"
+        else -> "1"
+      }
+      conn.setRequestProperty("X-YouTube-Client-Name", clientCode)
+      if (clientVersion.isNotEmpty()) {
+        conn.setRequestProperty("X-YouTube-Client-Version", clientVersion)
+      }
       conn.setRequestProperty(
         "User-Agent",
-        "Mozilla/5.0 (Linux; Android 14; Redmi 14C Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        if (clientName == "ANDROID") {
+          "com.google.android.youtube/19.09.37 (Linux; U; Android 14) gzip"
+        } else {
+          "Mozilla/5.0 (Linux; Android 14; Redmi 14C Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        }
       )
-      conn.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
       if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
       conn.outputStream.use { out -> out.write(body.toByteArray(Charsets.UTF_8)) }
       val code = conn.responseCode

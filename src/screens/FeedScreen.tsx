@@ -43,6 +43,7 @@ type PoolStats = {
   lastRefillAt?: number;
   lastRefillNote?: string;
   lastDownloadError?: string;
+  lastFailedCandidate?: string;
 };
 
 type OfflineRow = {
@@ -134,12 +135,30 @@ export function FeedScreen() {
     let refillTopic = '—';
     try {
       const st = JSON.parse((await btPlayer.poolStatus()) || '{}') as PoolStats;
-      if ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0) return;
-      if ((st.ready ?? 0) >= (st.target ?? 3000)) return;
+      let failedCandidate: Pick<FeedItem, 'id' | 'title' | 'creator' | 'topic' | 'durationMs'> | null = null;
+      try {
+        const saved = st.lastFailedCandidate ? JSON.parse(st.lastFailedCandidate) as Record<string, unknown> : null;
+        if (saved && /^[\w-]{11}$/.test(String(saved.videoId ?? ''))) {
+          failedCandidate = {
+            id: String(saved.videoId),
+            title: String(saved.title ?? 'Untitled'),
+            creator: String(saved.creator ?? 'Unknown'),
+            topic: String(saved.topic ?? 'For You'),
+            durationMs: Number(saved.durationMs ?? 0),
+          };
+        }
+      } catch {
+        failedCandidate = null;
+      }
+      if ((st.downloading ?? 0) > 0) return;
+      // A failed URL must be refreshed even if its queue row is still pending.
+      // Otherwise we keep retrying the same signed URL until every attempt is spent.
+      if ((st.queued ?? 0) > 0 && !failedCandidate) return;
+      if ((st.ready ?? 0) >= (st.target ?? 3000) && !failedCandidate) return;
       const chips = [...TOPICS, ...customTopics];
-      const t = chips[topicCycleRef.current % chips.length];
+      const t = failedCandidate?.topic || chips[topicCycleRef.current % chips.length];
+      if (!failedCandidate) topicCycleRef.current++;
       refillTopic = t;
-      topicCycleRef.current++;
       const items = await fetchTopic(t);
       let resolveOk = 0;
       let resolveFail = 0;
@@ -151,26 +170,31 @@ export function FeedScreen() {
         topic: string;
         durationMs: number;
       }[] = [];
-      for (const it of items.slice(0, 8)) {
-        const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
-        if (!vid) continue;
-        // A 403 means the previous signed URL was rejected/expired. Force a
-        // fresh player API resolution before updating the failed pool row.
-        if (st.lastDownloadError?.includes(`${vid}: HTTP 403`)) invalidateStreamUrl(vid);
+      const resolvedIds = new Set<string>();
+      const resolveCandidate = async (
+        vid: string,
+        meta: Pick<FeedItem, 'title' | 'creator' | 'topic' | 'durationMs'>,
+        forceRefresh = false
+      ) => {
+        if (!/^[\w-]{11}$/.test(vid) || resolvedIds.has(vid)) return;
+        resolvedIds.add(vid);
+        if (forceRefresh) invalidateStreamUrl(vid);
         const url = await resolveStreamUrl(vid, false);
         if (url) {
           resolveOk++;
-          cands.push({
-            videoId: vid,
-            url,
-            title: it.title,
-            creator: it.creator,
-            topic: it.topic,
-            durationMs: it.durationMs,
-          });
+          cands.push({ videoId: vid, url, ...meta });
         } else {
           resolveFail++;
         }
+      };
+      for (const it of items.slice(0, 8)) {
+        const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
+        await resolveCandidate(vid, it, failedCandidate?.id === vid);
+      }
+      // Keep the exact failed row available for a fresh URL even when today's
+      // search results have shifted and no longer include that video.
+      if (failedCandidate && !resolvedIds.has(failedCandidate.id)) {
+        await resolveCandidate(failedCandidate.id, failedCandidate, true);
       }
       if (cands.length > 0) {
         await btPlayer.poolAddCandidates(cands);
