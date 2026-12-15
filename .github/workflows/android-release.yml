@@ -301,3 +301,15 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 3
+
+      - name: Publish public APK download
+        if: github.event_name == 'push' && github.ref == 'refs/heads/arena/619fd310-bt-player'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="bt-player-apk-${GITHUB_SHA:0:12}"
+          gh release create "$TAG" android/app/build/outputs/apk/release/app-release.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "BT Player APK ${GITHUB_SHA:0:12}" \
+            --notes "APK built from commit $GITHUB_SHA. Extract app-release.apk and install on Android." \
+            --prerelease
