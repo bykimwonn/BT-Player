@@ -1,32 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
-import { Canvas, Fill, Group, Path, Skia, type SkPath } from '@shopify/react-native-skia';
+import { Canvas, Circle, Fill, Path, Skia, type SkPath } from '@shopify/react-native-skia';
 import { DeviceMotion } from 'expo-sensors';
 import { BIN_COUNT, detectKick, getFft } from '../stores/fftStore';
 import { useSettings } from '../stores/settingsStore';
 import { colors } from '../theme';
 
 /**
- * Stage v2 — modern spectrum stage, zero Reanimated worklets.
+ * Stage — modern DISK visualizer (user-chosen direction: a disk, not waves).
+ *
+ * A centered record-style disk:
+ *   · radial spectrum ticks around the rim (per-frame normalized, so bars
+ *     always show real relative dynamics — no more saturated "orange wall")
+ *   · a bass-breathing outer ring + kick flash
+ *   · a slowly spinning groove arc (record rotation, speeds up with energy)
+ *   · a glowing core with accent knob
  *
  * Every frame is built on the JS thread from the FFT ring buffer and handed
- * to Skia as plain paths. The old implementation ran path builders and kick
- * detection inside useFrameCallback/useDerivedValue on the UI runtime, which
- * crashed with "[Worklets] Tried to synchronously call a Remote Function",
- * and a string `rotate` in a Skia transform crashed with
- * "Value is a string, expected a number" (saveCTM). Neither is possible now:
- * no shared values, no derived values, no frame callbacks, and every number
- * is funnelled through `n()`.
- *
- * Layers by vizMode:
- *   full     → rounded spectrum bars + reflection + flowing glow ribbon
- *   disc     → pulsing concentric rings (bass/mid/treble energy) — replaces
- *              the old 3D spoke disc with a clean, modern ring pulse
- *   terrain  → horizontal line-grid displaced by the spectrum
- *   ribbon   → the flowing ribbon only
+ * to Skia as plain paths — no shared values, no worklets, no frame callbacks
+ * (the crash classes from earlier builds are structurally impossible here).
  */
 
-const BAR_COUNT = 56;
+const TICKS = 48;
 const FPS_INTERVAL = 1000 / 30;
 
 /** Coerce anything from persisted state / events into a finite number. */
@@ -46,118 +41,67 @@ function avgRange(fft: Float32Array, from: number, to: number): number {
   return cnt ? s / cnt / 255 : 0;
 }
 
-/** Smoothed spectrum curve as a filled + stroked ribbon path. */
-function buildRibbon(w: number, h: number, fft: Float32Array, t: number, energy: number): SkPath {
-  const ribY = h * 0.46;
-  const ribH = h * 0.13 * (0.75 + energy * 0.5);
-  const steps = 48;
+/**
+ * Radial spectrum ticks — each tick's length is relative to the CURRENT
+ * loudest bin (floor-clamped so silence doesn't explode), which is what
+ * gives the disk real, readable motion instead of a uniform wall.
+ */
+function buildTicks(cx: number, cy: number, R: number, fft: Float32Array): SkPath {
+  let maxV = 0;
+  for (let i = 0; i < BIN_COUNT; i++) maxV = Math.max(maxV, n(fft[i]));
+  const norm = Math.max(70, maxV); // floor keeps quiet passages from exploding
+  const r0 = R * 1.1;
   const p = Skia.PathBuilder.Make();
-  p.moveTo(0, ribY);
-  for (let i = 0; i <= steps; i++) {
-    const u = i / steps;
-    const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT))]) / 255;
-    const wob = Math.sin(u * 9 + t * 0.0032) * ribH * 0.22;
-    p.lineTo(u * w, ribY - bin * ribH - wob);
-  }
-  for (let i = steps; i >= 0; i--) {
-    const u = i / steps;
-    const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor(u * BIN_COUNT))]) / 255;
-    const wob = Math.sin(u * 9 + t * 0.0032) * ribH * 0.22;
-    p.lineTo(u * w, ribY + bin * ribH + wob);
-  }
-  p.close();
-  return p.build();
-}
-
-/** Rounded-top spectrum bars along the bottom, plus a soft reflection. */
-function buildBars(w: number, h: number, fft: Float32Array, pulse: number): SkPath {
-  const p = Skia.PathBuilder.Make();
-  const bottom = h * 0.985;
-  const maxH = h * 0.42 * (1 + pulse * 0.08);
-  const slot = w / BAR_COUNT;
-  const bw = slot * 0.62;
-  const r = Math.min(bw / 2, 6);
-  for (let i = 0; i < BAR_COUNT; i++) {
-    const u = i / BAR_COUNT;
-    // Log-ish weighting: bass bins get visual room, highs stay readable.
-    const idx = Math.floor(Math.pow(u, 1.35) * (BIN_COUNT - 1));
-    const v = Math.min(1, n(fft[idx]) / 255);
-    const bh = Math.max(3, v * maxH);
-    const x = i * slot + (slot - bw) / 2;
-    const y = bottom - bh;
-    // Rounded-top bar: rect body + semicircle cap.
-    p.addRect({ x, y: y + r, width: bw, height: Math.max(1, bh - r) });
-    p.addCircle(x + bw / 2, y + r, r);
-    // Reflection (faint, half height).
-    const rh = bh * 0.35;
-    p.addRect({ x, y: bottom + 4, width: bw, height: rh });
+  for (let i = 0; i < TICKS; i++) {
+    const a = -Math.PI / 2 + (i / TICKS) * Math.PI * 2;
+    // Log-ish weighting across the 64 native bins (bass gets visual room).
+    const idx = Math.floor(Math.pow(i / (TICKS - 1), 1.3) * (BIN_COUNT - 1));
+    const v = Math.min(1, n(fft[idx]) / norm);
+    const len = R * (0.08 + v * 0.5);
+    const cos = Math.cos(a);
+    const sin = Math.sin(a);
+    p.moveTo(cx + cos * r0, cy + sin * r0);
+    p.lineTo(cx + cos * (r0 + len), cy + sin * (r0 + len));
   }
   return p.build();
 }
 
-/** Perspective line-grid displaced upward by the spectrum (terrain mode). */
-function buildGrid(w: number, h: number, fft: Float32Array, pulse: number): SkPath {
+/** Spinning groove arc — the "record turning" cue. */
+function buildGroove(cx: number, cy: number, R: number, angleDeg: number): SkPath {
+  const r = R * 0.82;
   const p = Skia.PathBuilder.Make();
-  const rows = 12;
-  const top = h * 0.30;
-  const bottom = h * 0.96;
-  for (let r = 0; r < rows; r++) {
-    const u = r / (rows - 1);
-    const perspective = 0.3 + u * u * 0.7;
-    const baseY = top + (bottom - top) * u;
-    const cols = 32;
-    p.moveTo(0, baseY);
-    for (let c = 0; c <= cols; c++) {
-      const x = (c / cols) * w;
-      const bin = n(fft[Math.min(BIN_COUNT - 1, Math.floor((c / cols) * BIN_COUNT))]) / 255;
-      const y = baseY - bin * 52 * perspective * (1 + pulse * 0.5);
-      p.lineTo(x, y);
-    }
-  }
-  return p.build();
-}
-
-/** Concentric pulsing rings — modern replacement for the old 3D disc. */
-function buildRings(w: number, h: number, bass: number, mid: number, treble: number): SkPath {
-  const p = Skia.PathBuilder.Make();
-  const cx = w / 2;
-  const cy = h * 0.44;
-  const R = Math.min(w, h) * 0.2;
-  p.addCircle(cx, cy, R * (0.55 + bass * 0.35));
-  p.addCircle(cx, cy, R * (0.95 + mid * 0.3));
-  p.addCircle(cx, cy, R * (1.35 + treble * 0.25));
-  p.addCircle(cx, cy, R * 1.75);
+  p.addArc({ x: cx - r, y: cy - r, width: r * 2, height: r * 2 }, angleDeg, 130);
   return p.build();
 }
 
 type Frame = {
-  bars: SkPath;
-  ribbon: SkPath;
-  grid: SkPath;
-  rings: SkPath;
+  ticks: SkPath;
+  groove: SkPath;
+  cx: number;
+  cy: number;
+  R: number;
+  bassRingR: number;
+  coreGlowR: number;
+  coreGlowO: number;
+  kick: number;
   energy: number;
-  bass: number;
-  pulse: number;
 };
 
 const EMPTY: Frame = {
-  bars: Skia.PathBuilder.Make().build(),
-  ribbon: Skia.PathBuilder.Make().build(),
-  grid: Skia.PathBuilder.Make().build(),
-  rings: Skia.PathBuilder.Make().build(),
+  ticks: Skia.PathBuilder.Make().build(),
+  groove: Skia.PathBuilder.Make().build(),
+  cx: 0,
+  cy: 0,
+  R: 0,
+  bassRingR: 0,
+  coreGlowR: 0,
+  coreGlowO: 0,
+  kick: 0,
   energy: 0,
-  bass: 0,
-  pulse: 0,
 };
 
 export function StageVisualizer({ active = true }: { active?: boolean }) {
-  const terrainOn = useSettings((s) => s.stageTerrain);
   const gyroOn = useSettings((s) => s.stageGyroTilt);
-  const mode = useSettings((s) => s.vizMode);
-  const showBars = mode === 'full';
-  const showRibbon = mode === 'full' || mode === 'ribbon';
-  const showGrid = terrainOn && (mode === 'full' || mode === 'terrain');
-  const showRings = mode === 'disc';
 
   const [frame, setFrame] = useState<Frame>(EMPTY);
   const [tilt, setTilt] = useState({ x: 0, y: 0 });
@@ -166,12 +110,13 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
     activeRef.current = active;
   }, [active]);
 
-  // — 30 fps JS render loop: build paths from the FFT ring buffer —
+  // — 30 fps JS render loop: build the disk frame from the FFT buffer —
   useEffect(() => {
     if (!active) return;
     let raf = 0;
     let last = 0;
     let pulseUntil = 0;
+    let grooveAngle = 0;
     const tick = (t: number) => {
       raf = requestAnimationFrame(tick);
       if (t - last < FPS_INTERVAL) return;
@@ -180,25 +125,31 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
       const fft = getFft();
       const w = n(sizeRef.current.width) || 1;
       const h = n(sizeRef.current.height) || 1;
+      const R = Math.min(w, h) * 0.26;
+      const cx = w / 2;
+      const cy = h * 0.46;
       const bass = avgRange(fft, 0, 6);
-      const mid = avgRange(fft, 12, 36);
       const energy = avgRange(fft, 0, BIN_COUNT);
-      if (detectKick(fft)) pulseUntil = t + 140;
-      const pulseNow = t < pulseUntil ? 1 - (pulseUntil - t) / 140 : 0;
+      if (detectKick(fft)) pulseUntil = t + 160;
+      const kick = t < pulseUntil ? 1 - (pulseUntil - t) / 160 : 0;
+      grooveAngle = (grooveAngle + 1.6 + energy * 5 + kick * 8) % 360;
       setFrame({
-        bars: showBars ? buildBars(w, h, fft, pulseNow) : EMPTY.bars,
-        ribbon: showRibbon ? buildRibbon(w, h, fft, t, energy) : EMPTY.ribbon,
-        grid: showGrid ? buildGrid(w, h, fft, pulseNow) : EMPTY.grid,
-        rings: showRings ? buildRings(w, h, bass, mid, energy) : EMPTY.rings,
+        ticks: buildTicks(cx, cy, R, fft),
+        groove: buildGroove(cx, cy, R, grooveAngle),
+        cx,
+        cy,
+        R,
+        bassRingR: R * (1.62 + bass * 0.16 + kick * 0.05),
+        coreGlowR: R * (0.42 + bass * 0.14 + kick * 0.06),
+        coreGlowO: 0.14 + bass * 0.3 + kick * 0.2,
+        kick,
         energy,
-        bass,
-        pulse: pulseNow,
       });
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, showBars, showRibbon, showGrid, showRings]);
+  }, [active]);
 
   // — layout size (numbers only) —
   const sizeRef = useRef({ width: 1, height: 1 });
@@ -239,7 +190,7 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
     };
   }, [gyroOn, active]);
 
-  const glowOpacity = Math.min(0.5, 0.12 + frame.energy * 0.6 + frame.pulse * 0.15);
+  const { cx, cy, R } = frame;
 
   return (
     <View
@@ -261,34 +212,54 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
       >
         <Canvas style={StyleSheet.absoluteFill}>
           <Fill color={colors.bg} />
-          {/* soft accent glow behind the active layers */}
-          <Path
-            path={frame.ribbon}
-            style="fill"
+          {/* ambient glow stack — breathes with the music */}
+          <Circle cx={cx} cy={cy} r={R * 1.9} color={colors.accent} opacity={0.04 + frame.energy * 0.05} />
+          <Circle cx={cx} cy={cy} r={R * 1.45} color={colors.accent} opacity={0.05 + frame.energy * 0.06} />
+          {/* bass breathing ring */}
+          <Circle
+            cx={cx}
+            cy={cy}
+            r={frame.bassRingR}
+            style="stroke"
+            strokeWidth={2 + frame.energy * 3}
             color={colors.accent}
-            opacity={glowOpacity * 0.35}
+            opacity={0.5 + frame.energy * 0.3}
           />
-          {showGrid ? (
-            <Path path={frame.grid} style="stroke" strokeWidth={1.2} color={colors.cyan} opacity={0.35} />
+          {/* kick flash — white ring bursts outward on the beat */}
+          {frame.kick > 0 ? (
+            <Circle
+              cx={cx}
+              cy={cy}
+              r={frame.bassRingR + 4 + frame.kick * 14}
+              style="stroke"
+              strokeWidth={2}
+              color={colors.text}
+              opacity={frame.kick * 0.55}
+            />
           ) : null}
-          {showRings ? (
-            <Group>
-              <Path path={frame.rings} style="stroke" strokeWidth={5} color={colors.accent} opacity={0.14} />
-              <Path path={frame.rings} style="stroke" strokeWidth={1.8} color={colors.accent} opacity={0.9} />
-            </Group>
-          ) : null}
-          {showBars ? (
-            <Group>
-              <Path path={frame.bars} style="fill" color={colors.accent} opacity={0.16} />
-              <Path path={frame.bars} style="fill" color={colors.accent} opacity={0.85} />
-            </Group>
-          ) : null}
-          {showRibbon ? (
-            <Group>
-              <Path path={frame.ribbon} style="stroke" strokeWidth={5} color={colors.cyan} opacity={0.14} />
-              <Path path={frame.ribbon} style="stroke" strokeWidth={1.8} color={colors.cyan} opacity={0.9} />
-            </Group>
-          ) : null}
+          {/* radial spectrum ticks */}
+          <Path
+            path={frame.ticks}
+            style="stroke"
+            strokeWidth={3.5}
+            strokeCap="round"
+            color={colors.accent}
+            opacity={0.92}
+          />
+          {/* spinning groove arc */}
+          <Path
+            path={frame.groove}
+            style="stroke"
+            strokeWidth={2}
+            strokeCap="round"
+            color={colors.text}
+            opacity={0.45}
+          />
+          {/* disk core */}
+          <Circle cx={cx} cy={cy} r={R * 0.52} color={colors.surface} />
+          <Circle cx={cx} cy={cy} r={frame.coreGlowR} color={colors.accent} opacity={frame.coreGlowO} />
+          <Circle cx={cx} cy={cy} r={R * 0.17} color={colors.accent} opacity={0.95} />
+          <Circle cx={cx} cy={cy} r={R * 0.055} color={colors.text} opacity={0.9} />
         </Canvas>
       </View>
     </View>

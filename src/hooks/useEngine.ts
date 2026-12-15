@@ -34,7 +34,6 @@ export function useEngineBootstrap(): void {
         const set = useSettings.getState().set;
         if (st) {
           set('youtubeConnected', !!st.youtube);
-          set('tiktokConnected', !!st.tiktok);
         }
       })
       .catch(() => {});

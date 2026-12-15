@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { scanVideos } from '../services/mediaScanner';
+import { btPlayer } from '../native/btPlayer';
 import { useVideo, type VideoItem } from '../stores/videoStore';
 import { useSettings } from '../stores/settingsStore';
 import { enterGhostMode } from '../hooks/useEngine';
@@ -18,6 +19,7 @@ export function VideoScreen() {
   const identify = useIdentify();
   const router = useRouter();
   const [videos, setVideos] = useState<LocalVideo[]>([]);
+  const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const setQueue = useVideo((s) => s.setQueue);
   const ghostActive = useVideo((s) => s.ghostActive);
@@ -35,6 +37,24 @@ export function VideoScreen() {
       setVideos(items);
       setQueue(items, 0);
       setLoading(false);
+      // Progressive thumbnails: frame-extract in small batches so rows fill
+      // in with real pictures as they come (native caches each JPEG).
+      const CONCURRENCY = 4;
+      for (let i = 0; i < items.length; i += CONCURRENCY) {
+        if (!alive) return;
+        const batch = items.slice(i, i + CONCURRENCY);
+        const resolved = await Promise.all(
+          batch.map((v) => btPlayer.videoThumb(v.uri).catch(() => ''))
+        );
+        if (!alive) return;
+        setThumbs((m) => {
+          const next = { ...m };
+          batch.forEach((v, k) => {
+            if (resolved[k]) next[v.id] = resolved[k];
+          });
+          return next;
+        });
+      }
     })();
     return () => {
       alive = false;
@@ -54,7 +74,9 @@ export function VideoScreen() {
           <Ionicons name="headset-outline" size={13} color={colors.cyan} />
           <Text style={styles.ghostChipText}>{ghostActive ? 'GHOST MODE ACTIVE' : 'GHOST MODE READY'}</Text>
         </View>
-        <Text style={styles.hint}>TAP → THEATER · LONG-PRESS → GHOST</Text>
+        <Text numberOfLines={1} style={styles.hint}>
+          TAP → THEATER · LONG-PRESS → GHOST
+        </Text>
       </View>
 
       <IdentifyFab ctl={identify} bottom={24} />
@@ -87,7 +109,16 @@ export function VideoScreen() {
                 }}
               >
                 <View style={styles.thumb}>
-                  <Ionicons name="play" size={18} color={colors.bg} />
+                  {thumbs[item.id] ? (
+                    <>
+                      <Image source={{ uri: thumbs[item.id] }} style={styles.thumbImg} resizeMode="cover" />
+                      <View style={styles.thumbBadge}>
+                        <Text style={styles.thumbBadgeText}>{fmt(item.durationMs)}</Text>
+                      </View>
+                    </>
+                  ) : (
+                    <Ionicons name="play" size={18} color={colors.bg} />
+                  )}
                 </View>
                 <View style={styles.meta}>
                   <Text numberOfLines={1} style={styles.title}>
@@ -128,7 +159,14 @@ const styles = StyleSheet.create({
     borderColor: colors.cyan,
   },
   ghostChipText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1.2, color: colors.cyan },
-  hint: { fontFamily: fonts.monoRegular, fontSize: 8, letterSpacing: 1, color: colors.textFaint },
+  hint: {
+    fontFamily: fonts.monoRegular,
+    fontSize: 8,
+    letterSpacing: 1,
+    color: colors.textFaint,
+    flexShrink: 1,
+    textAlign: 'right',
+  },
   listContent: { paddingHorizontal: 16, paddingBottom: 120 },
   card: {
     flexDirection: 'row',
@@ -143,13 +181,25 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   thumb: {
-    width: 56,
-    height: 40,
+    width: 88,
+    height: 50,
     borderRadius: radius.sm,
     backgroundColor: colors.surfaceRaised,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
+  thumbImg: { width: '100%', height: '100%' },
+  thumbBadge: {
+    position: 'absolute',
+    right: 3,
+    bottom: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 4,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+  },
+  thumbBadgeText: { fontFamily: fonts.mono, fontSize: 8.5, color: colors.text },
   meta: { flex: 1 },
   title: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text },
   sub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textDim, marginTop: 2 },

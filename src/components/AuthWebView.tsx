@@ -14,10 +14,7 @@ import { colors, fonts, radius } from '../theme';
 export const CHROME_UA =
   'Mozilla/5.0 (Linux; Android 14; Redmi 14C Build/UP1A.231005.007) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
-type Service = 'youtube' | 'tiktok';
-
 type Props = {
-  service: Service;
   onClose: () => void;
 };
 
@@ -26,15 +23,12 @@ type Props = {
  * real session cookies; on success it flushes to disk (survives reboot),
  * flips the connected badge and closes itself.
  */
-export function AuthWebView({ service, onClose }: Props) {
+export function AuthWebView({ onClose }: Props) {
   const set = useSettings((s) => s.set);
   const [busy, setBusy] = useState(false);
   const closedRef = useRef(false);
 
-  const startUrl =
-    service === 'youtube'
-      ? 'https://accounts.google.com/ServiceLogin?service=youtube'
-      : 'https://www.tiktok.com/login';
+  const startUrl = 'https://accounts.google.com/ServiceLogin?service=youtube';
 
   useEffect(() => {
     void btPlayer.webSessionInit().catch(() => {});
@@ -42,35 +36,26 @@ export function AuthWebView({ service, onClose }: Props) {
       void btPlayer
         .webSessionStatus()
         .then((st) => {
-          const ok = service === 'youtube' ? st?.youtube : st?.tiktok;
-          if (ok && !closedRef.current) {
+          if (st?.youtube && !closedRef.current) {
             closedRef.current = true;
             setBusy(true);
             clearInterval(iv);
             void btPlayer.webSessionFlush().catch(() => {});
-            set(service === 'youtube' ? 'youtubeConnected' : 'tiktokConnected', true);
-            if (service === 'youtube') set('feedWebSource', 'youtube');
-            else set('feedWebSource', 'tiktok');
+            set('youtubeConnected', true);
             onClose();
           }
         })
         .catch(() => {});
     }, 1500);
     return () => clearInterval(iv);
-  }, [service, onClose, set]);
+  }, [onClose, set]);
 
   return (
     <View style={styles.backdrop}>
       <View style={styles.chrome}>
         <View style={styles.headRow}>
-          <Ionicons
-            name={service === 'youtube' ? 'logo-youtube' : 'logo-tiktok'}
-            size={16}
-            color={service === 'youtube' ? colors.danger : colors.cyan}
-          />
-          <Text style={styles.headTitle}>
-            {service === 'youtube' ? 'SIGN IN TO YOUTUBE' : 'SIGN IN TO TIKTOK'}
-          </Text>
+          <Ionicons name="logo-youtube" size={16} color={colors.danger} />
+          <Text style={styles.headTitle}>SIGN IN WITH GOOGLE</Text>
           <Pressable hitSlop={10} onPress={onClose} style={styles.close}>
             {busy ? <ActivityIndicator size="small" color={colors.accent} /> : <Ionicons name="close" size={20} color={colors.textDim} />}
           </Pressable>

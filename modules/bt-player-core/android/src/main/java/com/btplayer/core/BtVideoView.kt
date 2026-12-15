@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.media3.ui.PlayerView
@@ -55,6 +56,56 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
     } catch (t: Throwable) {
       Log.w("BtVideoView", "setFit failed", t)
     }
+  }
+
+  private var rotationDeg = 0
+
+  /** Content rotation (0/90/180/270) — scaled so the rotated frame never clips. */
+  fun setRotationDeg(deg: Int) {
+    rotationDeg = ((deg % 360) + 360) % 360
+    applyRotation()
+  }
+
+  private fun applyRotation() {
+    try {
+      val w = width
+      val h = height
+      val lp = playerView.layoutParams as LayoutParams
+      playerView.rotation = rotationDeg.toFloat()
+      if ((rotationDeg == 90 || rotationDeg == 270) && w > 0 && h > 0) {
+        // Use FrameLayout's center gravity instead of mixing oversize layout
+        // bounds with translations. The latter offset the fitted content on
+        // several OEM TextureView implementations (visible as a bottom-only
+        // strip); centering the transposed bounds keeps the rotated frame on
+        // the host center while preserving FIT/FILL sizing.
+        lp.width = h
+        lp.height = w
+        lp.gravity = Gravity.CENTER
+        playerView.layoutParams = lp
+        playerView.translationX = 0f
+        playerView.translationY = 0f
+        playerView.scaleX = 1f
+        playerView.scaleY = 1f
+      } else {
+        if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT || lp.gravity != Gravity.CENTER) {
+          lp.width = LayoutParams.MATCH_PARENT
+          lp.height = LayoutParams.MATCH_PARENT
+          lp.gravity = Gravity.CENTER
+          playerView.layoutParams = lp
+        }
+        playerView.translationX = 0f
+        playerView.translationY = 0f
+        playerView.scaleX = 1f
+        playerView.scaleY = 1f
+      }
+    } catch (t: Throwable) {
+      Log.w("BtVideoView", "applyRotation failed", t)
+    }
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    if (rotationDeg != 0) applyRotation()
   }
 
   fun bind(active: Boolean) {

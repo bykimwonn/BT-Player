@@ -11,8 +11,6 @@ const mmkvStorage = {
   removeItem: (name: string) => void mmkv.remove(name),
 };
 
-export type VizMode = 'full' | 'disc' | 'terrain' | 'ribbon';
-
 export type EQPresetId =
   | 'musungo'
   | 'amapiano'
@@ -40,8 +38,6 @@ export type SettingsState = {
 
   // connected accounts (Module 1)
   youtubeConnected: boolean;
-  tiktokConnected: boolean;
-  feedWebSource: 'youtube' | 'tiktok' | null;
 
   // rolling offline pool (Module 3)
   poolDataMode: 'WIFI_AGGRESSIVE' | 'SMART_MOBILE' | 'WIFI_ONLY';
@@ -67,6 +63,18 @@ export type SettingsState = {
   subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
   opensubKey: string; // ENGINE 4: OpenSubtitles Api-Key for auto .srt fetch
   feedTopic: string;
+  /** User-added feed topics beyond the built-in TOPICS list. */
+  customFeedTopics: string[];
+  /** Last playing track + position — powers the Home "continue" card. */
+  lastSession: {
+    id: string;
+    uri: string;
+    title: string;
+    artist: string;
+    durationMs: number;
+    positionMs: number;
+    at: number;
+  } | null;
   prebufferCount: number; // default 2
   // vault
   vaultAuthEnabled: boolean;
@@ -79,8 +87,6 @@ export type SettingsState = {
   stageGyroTilt: boolean;
   /** Adaptive Output engine — auto-tune DSP for the connected output. */
   adaptiveSound: boolean;
-  stageTerrain: boolean;
-  vizMode: VizMode; // §4 visualizer modes — full / disc / terrain / ribbon
   reduceTransparency: boolean;
 };
 
@@ -132,8 +138,6 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       favorites: {},
 
       youtubeConnected: false,
-      tiktokConnected: false,
-      feedWebSource: null,
 
       poolDataMode: 'WIFI_AGGRESSIVE',
       poolTargetSize: 3000,
@@ -158,6 +162,8 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       subtitleTargetLang: 'en',
       opensubKey: '',
       feedTopic: 'For You',
+      customFeedTopics: [],
+      lastSession: null,
       prebufferCount: 2,
 
       vaultAuthEnabled: true,
@@ -167,8 +173,6 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       theme: 'orange',
       stageGyroTilt: true,
       adaptiveSound: true,
-      stageTerrain: true,
-      vizMode: 'full',
       reduceTransparency: false,
 
       set: (key, value) => set({ [key]: value } as Partial<SettingsState>),

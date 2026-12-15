@@ -40,7 +40,9 @@ export function SegmentedSwitcher({ value, onChange }: Props) {
 }
 
 const styles = StyleSheet.create({
-  wrap: { flex: 1, paddingHorizontal: 6 },
+  // NO flex:1 here — flexBasis:0 in an auto-height parent collapses the row to
+  // zero height and the 46px track overflows down onto the workspace toolbar.
+  wrap: { paddingHorizontal: 6 },
   track: {
     flexDirection: 'row',
     height: 46,

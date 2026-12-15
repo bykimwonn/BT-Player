@@ -1,5 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Image,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import PagerView from 'react-native-pager-view';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
@@ -7,13 +17,18 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { TOPICS, useFeed, type FeedItem } from '../stores/feedStore';
 import { useSettings } from '../stores/settingsStore';
-import { resolveFeed, fetchTopic } from '../services/streamResolver';
+import {
+  resolveFeed,
+  fetchTopic,
+  resolveStreamUrl,
+  invalidateStreamUrl,
+} from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 import { useLiveCaptions, prepareTranslation, type Caption } from '../services/translate';
-import { useIsFocused } from '@react-navigation/native';
+import { usePathname } from 'expo-router';
 import { AuthWebView, CHROME_UA } from '../components/AuthWebView';
 import { colors, fonts, radius } from '../theme';
 
@@ -25,6 +40,9 @@ type PoolStats = {
   pinned: number;
   target: number;
   currentIndex: number;
+  lastRefillAt?: number;
+  lastRefillNote?: string;
+  lastDownloadError?: string;
 };
 
 type OfflineRow = {
@@ -38,24 +56,23 @@ type OfflineRow = {
 };
 
 /**
- * FEED — online resolver / signed-in Shorts & TikTok sources, or the 100%
- * offline rolling pool (`UNWATCHED_READY` rows from SQLite). Look-ahead
+ * FEED — the first-build YouTube WebView feed (search results / signed-in
+ * Shorts), or the 100% offline rolling pool (`UNWATCHED_READY` rows from
+ * SQLite). Look-ahead
  * candidates feed the native WorkManager prefetcher; every page change runs
  * the exact "10 videos ahead" auto-delete sweep.
  */
 export function FeedScreen() {
-  const { items, topic, loading, error, resolverOk } = useFeed();
+  const { items, topic } = useFeed();
   const setTopic = useFeed((s) => s.setTopic);
-  const prebufferCount = useSettings((s) => s.prebufferCount);
   const poolDataMode = useSettings((s) => s.poolDataMode);
   const ytConnected = useSettings((s) => s.youtubeConnected);
-  const ttConnected = useSettings((s) => s.tiktokConnected);
-  const feedWebSource = useSettings((s) => s.feedWebSource);
-  const setSetting = useSettings((s) => s.set);
   const { height } = useWindowDimensions();
-  const pageRef = useRef<PagerView>(null);
   const [page, setPage] = useState(0);
-  const [topH, setTopH] = useState(150);
+  const [topH, setTopH] = useState(64);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [newTopic, setNewTopic] = useState('');
+  const setSetting = useSettings((s) => s.set);
 
   // — rolling pool state —
   const [source, setSource] = useState<'ONLINE' | 'OFFLINE'>('ONLINE');
@@ -64,8 +81,7 @@ export function FeedScreen() {
   const [loadingOffline, setLoadingOffline] = useState(false);
   const [pinnedMap, setPinnedMap] = useState<Record<string, boolean>>({});
   const [toast, setToast] = useState<string | null>(null);
-  const [authService, setAuthService] = useState<'youtube' | 'tiktok' | null>(null);
-  const lastRefillRef = useRef(0);
+  const [authService, setAuthService] = useState<'youtube' | null>(null);
   const topicCycleRef = useRef(0);
 
   const showToast = (msg: string) => {
@@ -104,33 +120,104 @@ export function FeedScreen() {
     };
   }, []);
 
-  // Module 3 — refill loop: native asks for fresh candidates on reconnect /
-  // deficit; we rotate topics silently (never disturbs the visible feed).
-  useEffect(() => {
-    const sub = btPlayer.onPoolNeedsRefill(() => {
-      if (poolDataMode === 'WIFI_ONLY') return;
-      const now = Date.now();
-      if (now - lastRefillRef.current < 4000) return;
-      lastRefillRef.current = now;
-      const t = TOPICS[topicCycleRef.current % TOPICS.length];
-      topicCycleRef.current++;
-      void fetchTopic(t).then((more) => {
-        const cands = more.map(toCandidate).filter((c): c is NonNullable<typeof c> => c != null);
-        if (cands.length > 0) void btPlayer.poolAddCandidates(cands).catch(() => {});
-      });
-    });
-    return () => sub.remove();
-  }, [poolDataMode]);
+  // ── refill engine ──────────────────────────────────────────────────────
+  // The pool only fills when candidates carry REAL stream URLs — so each
+  // cycle scrapes a topic, resolves each id through the YouTube player API
+  // (direct googlevideo URL), inserts, then kicks the download worker.
+  // Runs on: native deficit event · 20s tick · one delayed first kick.
+  const customTopics = useSettings((s) => s.customFeedTopics);
+  const refillBusyRef = useRef(false);
 
-  // Look-ahead injection: AGGRESSIVE feeds everything resolved; SMART only
-  // the next 10; WIFI_ONLY never injects (zero background downloads).
+  const runRefillCycle = async () => {
+    if (refillBusyRef.current || poolDataMode === 'WIFI_ONLY') return;
+    refillBusyRef.current = true;
+    let refillTopic = '—';
+    try {
+      const st = JSON.parse((await btPlayer.poolStatus()) || '{}') as PoolStats;
+      if ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0) return;
+      if ((st.ready ?? 0) >= (st.target ?? 3000)) return;
+      const chips = [...TOPICS, ...customTopics];
+      const t = chips[topicCycleRef.current % chips.length];
+      refillTopic = t;
+      topicCycleRef.current++;
+      const items = await fetchTopic(t);
+      let resolveOk = 0;
+      let resolveFail = 0;
+      const cands: {
+        videoId: string;
+        url: string;
+        title: string;
+        creator: string;
+        topic: string;
+        durationMs: number;
+      }[] = [];
+      for (const it of items.slice(0, 8)) {
+        const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
+        if (!vid) continue;
+        // A 403 means the previous signed URL was rejected/expired. Force a
+        // fresh player API resolution before updating the failed pool row.
+        if (st.lastDownloadError?.includes(`${vid}: HTTP 403`)) invalidateStreamUrl(vid);
+        const url = await resolveStreamUrl(vid, false);
+        if (url) {
+          resolveOk++;
+          cands.push({
+            videoId: vid,
+            url,
+            title: it.title,
+            creator: it.creator,
+            topic: it.topic,
+            durationMs: it.durationMs,
+          });
+        } else {
+          resolveFail++;
+        }
+      }
+      if (cands.length > 0) {
+        await btPlayer.poolAddCandidates(cands);
+        await btPlayer.poolKickRefill();
+      }
+      void btPlayer.poolNote(
+        JSON.stringify({
+          fetchAt: Date.now(),
+          fetched: items.length,
+          resolveOk,
+          resolveFail,
+          added: cands.length,
+          topic: t,
+          error: items.length === 0 ? 'No search results returned' : undefined,
+        })
+      );
+    } catch (error) {
+      void btPlayer.poolNote(
+        JSON.stringify({
+          fetchAt: Date.now(),
+          fetched: 0,
+          resolveOk: 0,
+          resolveFail: 0,
+          added: 0,
+          topic: refillTopic,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    } finally {
+      refillBusyRef.current = false;
+    }
+  };
+
   useEffect(() => {
-    if (source !== 'ONLINE' || !resolverOk || items.length === 0) return;
-    if (poolDataMode === 'WIFI_ONLY') return;
-    const slice = poolDataMode === 'SMART_MOBILE' ? items.slice(page + 1, page + 11) : items;
-    const cands = slice.map(toCandidate).filter((c): c is NonNullable<typeof c> => c != null);
-    if (cands.length > 0) void btPlayer.poolAddCandidates(cands).catch(() => {});
-  }, [items, page, source, resolverOk, poolDataMode]);
+    const sub = btPlayer.onPoolNeedsRefill(() => void runRefillCycle());
+    const iv = setInterval(() => void runRefillCycle(), 20_000);
+    const first = setTimeout(() => void runRefillCycle(), 2_500);
+    return () => {
+      sub.remove();
+      clearInterval(iv);
+      clearTimeout(first);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [poolDataMode, customTopics]);
+
+  // Candidate injection is centralized in runRefillCycle so only resolved
+  // direct stream URLs enter the download queue (never watch-page HTML URLs).
 
   // Offline vault load (LIMIT-30 pages live in native; first page here).
   const loadOffline = async () => {
@@ -161,7 +248,6 @@ export function FeedScreen() {
     if (next === 'OFFLINE') void loadOffline();
   };
 
-  const current: FeedItem | undefined = source === 'OFFLINE' ? undefined : items[page];
   const shownItems = useMemo(
     () => (source === 'OFFLINE' ? (topic === 'For You' ? offlineItems : offlineItems.filter((i) => i.topic === topic)) : items),
     [source, offlineItems, topic, items]
@@ -180,13 +266,14 @@ export function FeedScreen() {
   };
   // ENGINE 4 Mode B: live voice translate overlay on vertical reels.
   const translateOn = useSettings((st) => st.translateEnabled);
-  const feedFocused = useIsFocused();
+  // Screen focus for the live-caption gate. NOTE: this must come from
+  // expo-router's own route store — `useIsFocused` from @react-navigation
+  // reads a NavigationContext that expo-router (which vendors its own
+  // react-navigation core) never provides, and threw
+  // "Couldn't find a navigation object" every time the Feed mounted.
+  const pathname = usePathname();
+  const feedFocused = pathname === '/' || pathname === '/index';
   const liveCaption = useLiveCaptions(translateOn && feedFocused, '');
-
-  const prebufferUris = useMemo(() => {
-    if (source !== 'ONLINE' || !resolverOk) return [];
-    return items.slice(page + 1, page + 1 + Math.max(0, prebufferCount)).map((i) => i.uri);
-  }, [items, page, prebufferCount, resolverOk, source]);
 
   const markWatched = (videoId: string) => {
     void btPlayer.poolMarkWatched(videoId, page).catch(() => {});
@@ -199,43 +286,127 @@ export function FeedScreen() {
     showToast(next ? 'PINNED — VAULT PROTECTED' : 'UNPINNED');
   };
 
-  const saveNow = (item: FeedItem) => {
-    const videoId = toCandidate(item)?.videoId;
-    if (!videoId) return;
-    showToast('SAVING…');
-    void btPlayer
-      .poolSaveNow({
-        videoId,
-        url: item.uri,
-        title: item.title,
-        creator: item.creator,
-        topic: item.topic,
-        durationMs: item.durationMs,
-      })
-      .then((status) => {
-        showToast(status === 'UNWATCHED_READY' || status === 'ALREADY_READY' ? 'SAVED TO OFFLINE POOL' : `SAVE ${status}`);
-        if (status === 'UNWATCHED_READY') void btPlayer.poolKickRefill().catch(() => {});
-      })
-      .catch(() => showToast('SAVE FAILED'));
-  };
+  // — signed-in YouTube Shorts (the only web source; TikTok removed) —
+  const webSourceUrl = ytConnected ? 'https://www.youtube.com/shorts' : null;
 
-  // — signed-in web sources (Module 1) —
-  const webSourceUrl =
-    feedWebSource === 'youtube' && ytConnected
-      ? 'https://www.youtube.com/shorts'
-      : feedWebSource === 'tiktok' && ttConnected
-        ? 'https://www.tiktok.com/foryou'
-        : null;
+  // ── compact feed chrome: one bar + a ⋮ menu that holds every option so the
+  // feed itself gets the full screen height ──
+  const menuBar = (
+    <View style={styles.menuBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
+      <View style={[styles.menuDot, { backgroundColor: source === 'ONLINE' ? colors.accent : colors.cyan }]} />
+      <Text style={styles.menuSource} numberOfLines={1}>
+        {source === 'ONLINE' ? 'ONLINE FEED' : `OFFLINE VAULT (${pool?.ready ?? 0})`}
+      </Text>
+      <Text style={styles.menuTopic} numberOfLines={1}>
+        {topic.toUpperCase()}
+      </Text>
+      <Pressable style={styles.menuBtn} onPress={() => setMenuOpen(true)} hitSlop={10}>
+        <Ionicons name="ellipsis-vertical" size={18} color={colors.text} />
+      </Pressable>
+    </View>
+  );
+
+  const feedMenu = menuOpen ? (
+    <Modal visible animationType="fade" transparent onRequestClose={() => setMenuOpen(false)}>
+      <Pressable style={styles.menuBackdrop} onPress={() => setMenuOpen(false)}>
+        <Pressable style={styles.menuCard} onPress={() => {}}>
+          <Text style={styles.menuTitle}>FEED MENU</Text>
+          <SourceToggle
+            source={source}
+            onSwitch={(s) => {
+              switchSource(s);
+              setMenuOpen(false);
+            }}
+            ready={pool?.ready ?? 0}
+          />
+          <View style={styles.menuGap} />
+          <PoolPill pool={pool} />
+          <View style={styles.menuGap} />
+          <ConnectionBadge
+            connected={ytConnected}
+            active={ytConnected}
+            onPress={() => {
+              if (!ytConnected) {
+                setMenuOpen(false);
+                setAuthService('youtube');
+              }
+            }}
+          />
+          <Text style={styles.menuSection}>POOL ENGINE · HOLD A CUSTOM TOPIC TO REMOVE</Text>
+          <View style={styles.diagBox}>
+            <Text style={styles.diagLine}>
+              {pool?.ready ?? 0}/{pool?.target ?? 3000} READY · Q{pool?.queued ?? 0} · DL
+              {pool?.downloading ?? 0}
+            </Text>
+            <Text style={styles.diagLine} numberOfLines={1}>
+              {pool?.lastRefillAt
+                ? `LAST REFILL ${new Date(pool.lastRefillAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : 'NO REFILL YET'}
+              {refillNoteLabel(pool?.lastRefillNote)}
+            </Text>
+            {pool?.lastDownloadError ? (
+              <Text style={styles.diagErr} numberOfLines={2}>
+                DL ERR: {pool.lastDownloadError}
+              </Text>
+            ) : null}
+          </View>
+          <Pressable style={styles.refillBtn} onPress={() => void runRefillCycle()}>
+            <Ionicons name="refresh" size={14} color={colors.bg} />
+            <Text style={styles.refillBtnText}>REFILL NOW</Text>
+          </Pressable>
+          <Text style={styles.menuSection}>TOPIC</Text>
+          <TopicChips
+            topic={topic}
+            custom={customTopics}
+            onSelect={(t) => {
+              setTopic(t);
+              setMenuOpen(false);
+            }}
+            onRemove={(t) =>
+              setSetting(
+                'customFeedTopics',
+                customTopics.filter((x) => x !== t)
+              )
+            }
+          />
+          <View style={styles.topicAddRow}>
+            <TextInput
+              value={newTopic}
+              onChangeText={setNewTopic}
+              placeholder="NEW TOPIC…"
+              placeholderTextColor={colors.textFaint}
+              style={styles.topicAddInput}
+              autoCapitalize="none"
+            />
+            <Pressable
+              style={styles.topicAddBtn}
+              onPress={() => {
+                const t = newTopic.trim();
+                if (!t) return;
+                const all = [...TOPICS, ...customTopics];
+                if (!all.some((x) => x.toLowerCase() === t.toLowerCase())) {
+                  setSetting('customFeedTopics', [...customTopics, t]);
+                }
+                setTopic(t);
+                setNewTopic('');
+              }}
+            >
+              <Text style={styles.topicAddBtnText}>ADD</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
+  ) : null;
 
   // ===== offline vault =====
   if (source === 'OFFLINE') {
     return (
       <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <TopicChips topic={topic} onSelect={setTopic} />
-        </View>
+        {menuBar}
         {loadingOffline ? (
           <View style={styles.center}>
             <ActivityIndicator color={colors.cyan} />
@@ -274,240 +445,63 @@ export function FeedScreen() {
           </PagerView>
         )}
         <IdentifyFab ctl={identify} bottom={24} />
+        {feedMenu}
 
         {toast ? (
           <View style={styles.toast}>
             <Text style={styles.toastText}>{toast}</Text>
           </View>
         ) : null}
-        {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
+        {authService ? <AuthWebView onClose={() => setAuthService(null)} /> : null}
       </View>
     );
   }
 
-  // ===== loading / empty =====
-  if (loading && items.length === 0 && !webSourceUrl) {
-    return (
-      <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <TopicChips topic={topic} onSelect={setTopic} />
-        </View>
-        <View style={styles.center}>
-          <ActivityIndicator color={colors.accent} />
-          <Text style={styles.centerText}>RESOLVING STREAM…</Text>
-        </View>
-      </View>
-    );
-  }
-
-  // ===== signed-in YouTube Shorts / TikTok For You (Module 1) =====
-  if (webSourceUrl) {
-    return (
-      <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <View style={styles.badgeRow}>
-            <ConnectionBadge
-              service="youtube"
-              connected={ytConnected}
-              active={feedWebSource === 'youtube'}
-              onPress={() => {
-                if (ytConnected) setSetting('feedWebSource', 'youtube');
-                else setAuthService('youtube');
-              }}
-            />
-            <ConnectionBadge
-              service="tiktok"
-              connected={ttConnected}
-              active={feedWebSource === 'tiktok'}
-              onPress={() => {
-                if (ttConnected) setSetting('feedWebSource', 'tiktok');
-                else setAuthService('tiktok');
-              }}
-            />
-          </View>
-        </View>
-        <View style={[styles.pager, styles.webPage]}>
-          <WebView
-            source={{ uri: webSourceUrl }}
-            style={styles.webview}
-            userAgent={CHROME_UA}
-            sharedCookiesEnabled
-            domStorageEnabled
-            databaseEnabled
-            injectedJavaScript={YT_CHROME_CSS}
-            allowsInlineMediaPlayback
-            mediaPlaybackRequiresUserAction={false}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={styles.webLoading}>
-                <ActivityIndicator color={colors.accent} />
-              </View>
-            )}
-          />
-          <View style={styles.webGhostHint} pointerEvents="none">
-            <Text style={styles.webGhostText}>
-              {feedWebSource === 'youtube' ? 'YOUTUBE SHORTS · PERSONAL FEED' : 'TIKTOK FOR YOU · PERSONAL FEED'}
-            </Text>
-          </View>
-        </View>
-        {toast ? (
-          <View style={styles.toast}>
-            <Text style={styles.toastText}>{toast}</Text>
-          </View>
-        ) : null}
-        {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
-      </View>
-    );
-  }
-
-  // ===== resolver offline fallback =====
-  if (!resolverOk && items.length === 0) {
-    return (
-      <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <View style={styles.badgeRow}>
-            <ConnectionBadge
-              service="youtube"
-              connected={ytConnected}
-              active={feedWebSource === 'youtube'}
-              onPress={() => {
-                if (ytConnected) setSetting('feedWebSource', 'youtube');
-                else setAuthService('youtube');
-              }}
-            />
-            <ConnectionBadge
-              service="tiktok"
-              connected={ttConnected}
-              active={feedWebSource === 'tiktok'}
-              onPress={() => {
-                if (ttConnected) setSetting('feedWebSource', 'tiktok');
-                else setAuthService('tiktok');
-              }}
-            />
-          </View>
-          <TopicChips topic={topic} onSelect={setTopic} />
-        </View>
-        <View style={styles.fallback}>
+  // ===== ONLINE: the first-build feed — a transparent YouTube search
+  // WebView (topic mix), or the signed-in Shorts feed when a Google
+  // session exists. Resolver pagers were removed: this view is the feed. =====
+  return (
+    <View style={styles.wrap}>
+      {menuBar}
+      <View style={styles.fallback}>
+        {!webSourceUrl ? (
           <View style={styles.fallbackBanner}>
             <Ionicons name="globe-outline" size={13} color={colors.warn} />
             <Text style={styles.fallbackText}>RESOLVER OFFLINE — WEBVIEW FALLBACK</Text>
           </View>
-          <WebView
-            source={{ uri: fallbackUrl(topic) }}
-            style={styles.webview}
-            injectedJavaScript={YT_CHROME_CSS}
-            userAgent={CHROME_UA}
-            sharedCookiesEnabled
-            domStorageEnabled
-            allowsInlineMediaPlayback
-            mediaPlaybackRequiresUserAction={false}
-            startInLoadingState
-            renderLoading={() => (
-              <View style={styles.webLoading}>
-                <ActivityIndicator color={colors.accent} />
-              </View>
-            )}
-          />
-        </View>
-        {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
-      </View>
-    );
-  }
-
-  if (items.length === 0) {
-    return (
-      <View style={styles.wrap}>
-        <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-          <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-          <PoolPill pool={pool} />
-          <TopicChips topic={topic} onSelect={setTopic} />
-        </View>
-        <View style={styles.center}>
-          <Ionicons name="albums-outline" size={40} color={colors.textFaint} />
-          <Text style={styles.centerText}>
-            {error ? `FEED ERROR: ${error.toUpperCase()}` : 'NO ITEMS FOR THIS TOPIC'}
-          </Text>
-          <Text style={styles.centerHint}>CONFIGURE A STREAM RESOLVER URL IN SETTINGS</Text>
-        </View>
-      </View>
-    );
-  }
-
-  // ===== main online pager =====
-  return (
-    <View style={styles.wrap}>
-      <View style={styles.topBar} onLayout={(e) => setTopH(e.nativeEvent.layout.height)}>
-        <SourceToggle source={source} onSwitch={switchSource} ready={pool?.ready ?? 0} />
-        <PoolPill pool={pool} />
-        <View style={styles.badgeRow}>
-          <ConnectionBadge
-            service="youtube"
-            connected={ytConnected}
-            active={feedWebSource === 'youtube'}
-            onPress={() => {
-              if (ytConnected) setSetting('feedWebSource', 'youtube');
-              else setAuthService('youtube');
-            }}
-          />
-          <ConnectionBadge
-            service="tiktok"
-            connected={ttConnected}
-            active={feedWebSource === 'tiktok'}
-            onPress={() => {
-              if (ttConnected) setSetting('feedWebSource', 'tiktok');
-              else setAuthService('tiktok');
-            }}
-          />
-        </View>
-        <TopicChips topic={topic} onSelect={setTopic} />
-      </View>
-
-      <PagerView
-        ref={pageRef}
-        style={styles.pager}
-        orientation="vertical"
-        overdrag
-        onPageSelected={(e) => onPageSelected(e.nativeEvent.position)}
-      >
-        {items.map((item) => (
-          <View key={item.id} style={[styles.page, { height: height - topH - 16 }]}>
-            <FeedPlayer
-              item={item}
-              active={item.id === current?.id}
-              currentIndex={page}
-              onWatched={markWatched}
-              pinned={!!pinnedMap[item.id]}
-              onTogglePin={() => togglePin(item.id)}
-              onSave={() => saveNow(item)}
-              offline={false}
-              onNext={() => onPageSelected(Math.min(page + 1, shownItems.length - 1))}
-              caption={liveCaption}
-              translateOn={translateOn}
-              onToggleTranslate={toggleTranslate}
-            />
+        ) : null}
+        <WebView
+          key={webSourceUrl ?? fallbackUrl(topic)}
+          source={{ uri: webSourceUrl ?? fallbackUrl(topic) }}
+          style={styles.webview}
+          injectedJavaScript={YT_CHROME_CSS}
+          userAgent={CHROME_UA}
+          sharedCookiesEnabled
+          domStorageEnabled
+          databaseEnabled
+          allowsInlineMediaPlayback
+          mediaPlaybackRequiresUserAction={false}
+          startInLoadingState
+          renderLoading={() => (
+            <View style={styles.webLoading}>
+              <ActivityIndicator color={colors.accent} />
+              <Text style={styles.webLoadingText}>LOADING FEED…</Text>
+            </View>
+          )}
+        />
+        {webSourceUrl ? (
+          <View style={styles.webGhostHint} pointerEvents="none">
+            <Text style={styles.webGhostText}>YOUTUBE SHORTS · PERSONAL FEED</Text>
           </View>
-        ))}
-      </PagerView>
-
-      {/* Native pre-buffer strip — hidden prepared players for the next items. */}
-      <View style={styles.prebuffer} pointerEvents="none">
-        {prebufferUris.map((uri) => (
-          <PrebufferPlayer key={uri} uri={uri} />
-        ))}
+        ) : null}
       </View>
-
+      {feedMenu}
       {toast ? (
         <View style={styles.toast}>
           <Text style={styles.toastText}>{toast}</Text>
         </View>
       ) : null}
-      {authService ? <AuthWebView service={authService} onClose={() => setAuthService(null)} /> : null}
+      {authService ? <AuthWebView onClose={() => setAuthService(null)} /> : null}
     </View>
   );
 }
@@ -558,63 +552,38 @@ function PoolPill({ pool }: { pool: PoolStats | null }) {
 
 /** Module 1 — feed top-bar connection badge (tap = select source / sign in). */
 function ConnectionBadge({
-  service,
   connected,
   active,
   onPress,
 }: {
-  service: 'youtube' | 'tiktok';
   connected: boolean;
   active: boolean;
   onPress: () => void;
 }) {
-  const isYt = service === 'youtube';
   return (
     <Pressable
       style={[
         styles.connBadge,
-        connected && (isYt ? styles.connYt : styles.connTt),
+        connected && styles.connYt,
         active && styles.connActive,
       ]}
       onPress={onPress}
     >
       <Ionicons
-        name={isYt ? 'logo-youtube' : 'logo-tiktok'}
+        name="logo-youtube"
         size={11}
-        color={connected ? (isYt ? colors.success : colors.cyan) : colors.textFaint}
+        color={connected ? colors.success : colors.textFaint}
       />
       <Text
         style={[
           styles.connText,
-          connected && { color: isYt ? colors.success : colors.cyan },
+          connected && { color: colors.success },
         ]}
       >
-        {connected ? (isYt ? 'YOUTUBE CONNECTED' : 'TIKTOK CONNECTED') : isYt ? 'SIGN IN YOUTUBE' : 'SIGN IN TIKTOK'}
+        {connected ? 'YOUTUBE CONNECTED' : 'SIGN IN WITH GOOGLE'}
       </Text>
     </Pressable>
   );
-}
-
-/** Map a feed item to a pool candidate (videoId parsed from the stream URL). */
-function toCandidate(item: FeedItem): {
-  videoId: string;
-  url: string;
-  title: string;
-  creator: string;
-  topic: string;
-  durationMs: number;
-} | null {
-  if (!item.uri) return null;
-  const videoId = item.uri.match(/([\w-]{11})/)?.[1] ?? item.id;
-  if (!videoId) return null;
-  return {
-    videoId,
-    url: item.uri,
-    title: item.title,
-    creator: item.creator,
-    topic: item.topic,
-    durationMs: item.durationMs,
-  };
 }
 
 function FeedPlayer({
@@ -624,7 +593,6 @@ function FeedPlayer({
   onWatched,
   pinned,
   onTogglePin,
-  onSave,
   offline,
   onNext,
   caption,
@@ -637,7 +605,6 @@ function FeedPlayer({
   onWatched: (videoId: string) => void;
   pinned: boolean;
   onTogglePin: () => void;
-  onSave?: () => void;
   offline: boolean;
   onNext?: () => void;
   caption?: Caption | null;
@@ -709,7 +676,7 @@ function FeedPlayer({
     };
   }, [active, player, onNext]);
 
-  const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be') || item.uri.includes('tiktok.com');
+  const isWeb = item.uri.includes('youtube.com') || item.uri.includes('youtu.be');
   const poster = posterFor(item);
 
   return (
@@ -760,14 +727,8 @@ function FeedPlayer({
         </View>
       </View>
 
-      {/* floating SAVE / PIN / GHOST (Module 3) */}
+      {/* floating PIN / GHOST (Module 3) */}
       <View style={styles.floatBtns}>
-        {!offline && onSave ? (
-          <Pressable style={styles.floatBtn} onPress={onSave}>
-            <Ionicons name="download-outline" size={17} color={colors.accent} />
-            <Text style={styles.floatText}>SAVE</Text>
-          </Pressable>
-        ) : null}
         <Pressable style={styles.floatBtn} onPress={onTogglePin}>
           <Ionicons name={pinned ? 'lock-closed' : 'lock-open-outline'} size={16} color={pinned ? colors.success : colors.cyan} />
           <Text style={[styles.floatText, pinned && { color: colors.success }]}>{pinned ? 'PINNED' : 'PIN'}</Text>
@@ -798,25 +759,24 @@ function FeedPlayer({
   );
 }
 
-/** Hidden players that prepare the next videos without rendering them. */
-function PrebufferPlayer({ uri }: { uri: string }) {
-  const player = useVideoPlayer(uri, (p) => {
-    p.pause(); // prepare/buffer only
-  });
-  return (
-    <View style={styles.hidden}>
-      <VideoView player={player} style={styles.hidden} surfaceType="textureView" />
-    </View>
-  );
-}
-
-function TopicChips({ topic, onSelect }: { topic: string; onSelect: (t: string) => void }) {
+function TopicChips({
+  topic,
+  custom,
+  onSelect,
+  onRemove,
+}: {
+  topic: string;
+  custom?: string[];
+  onSelect: (t: string) => void;
+  onRemove?: (t: string) => void;
+}) {
   return (
     <View style={styles.chipsRow}>
-      {TOPICS.map((t) => (
+      {[...TOPICS, ...(custom ?? [])].map((t) => (
         <Pressable
           key={t}
           onPress={() => onSelect(t)}
+          onLongPress={() => onRemove?.(t)}
           style={[styles.chip, topic === t && styles.chipActive]}
         >
           <Text style={[styles.chipText, topic === t && styles.chipTextActive]}>{t}</Text>
@@ -824,6 +784,26 @@ function TopicChips({ topic, onSelect }: { topic: string; onSelect: (t: string) 
       ))}
     </View>
   );
+}
+
+/** Compact `topic → found → added (url ok/fail)` line for the diagnostics box. */
+function refillNoteLabel(note?: string): string {
+  if (!note) return '';
+  try {
+    const n = JSON.parse(note) as {
+      fetched?: number;
+      resolveOk?: number;
+      resolveFail?: number;
+      added?: number;
+      topic?: string;
+      error?: string;
+    };
+    const total = (n.resolveOk ?? 0) + (n.resolveFail ?? 0);
+    const summary = ` · ${n.topic ?? ''}: ${n.fetched ?? 0} found → ${n.added ?? 0} added (url ${n.resolveOk ?? 0}/${total})`;
+    return n.error ? `${summary} · ${n.error}` : summary;
+  } catch {
+    return '';
+  }
 }
 
 function fallbackUrl(topic: string): string {
@@ -857,9 +837,7 @@ const YT_CHROME_CSS = `
     ytm-mobile-topbar-renderer, ytm-slim-video-action-bar-renderer,
     #masthead-container, #guide-container, ytd-mini-guide-renderer,
     ytd-browse-header-renderer, ytd-watch-flexy #secondary,
-    ytd-comments-entry-point-renderer, ytm-related-chip-cloud-renderer,
-    .tiktok-web-player div[class*="open-app"],
-    .tiktok-web-player div[class*="download-bar"] {
+    ytd-comments-entry-point-renderer, ytm-related-chip-cloud-renderer {
       display: none !important;
       visibility: hidden !important;
       height: 0 !important;
@@ -879,6 +857,99 @@ const YT_CHROME_CSS = `
 const styles = StyleSheet.create({
   wrap: { flex: 1 },
   topBar: { gap: 6, paddingBottom: 6 },
+
+  menuBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  menuDot: { width: 7, height: 7, borderRadius: 4 },
+  menuSource: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.2, color: colors.textDim },
+  menuTopic: {
+    flex: 1,
+    fontFamily: fonts.mono,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    color: colors.accent,
+    textAlign: 'right',
+  },
+  menuBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+  },
+  menuBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 7, 9, 0.86)',
+    justifyContent: 'flex-start',
+    paddingTop: 70,
+    paddingHorizontal: 16,
+  },
+  menuCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    padding: 14,
+    gap: 8,
+  },
+  menuTitle: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.6, color: colors.text },
+  menuSection: {
+    fontFamily: fonts.mono,
+    fontSize: 9.5,
+    letterSpacing: 1.4,
+    color: colors.textFaint,
+    marginTop: 6,
+  },
+  menuGap: { height: 2 },
+  diagBox: {
+    backgroundColor: colors.bg,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    padding: 10,
+    gap: 4,
+  },
+  diagLine: { fontFamily: fonts.mono, fontSize: 10, color: colors.textDim, lineHeight: 14 },
+  diagErr: { fontFamily: fonts.mono, fontSize: 9.5, color: colors.danger, lineHeight: 13 },
+  refillBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.accent,
+    borderRadius: radius.md,
+    paddingVertical: 11,
+  },
+  refillBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1.4, color: colors.bg },
+  topicAddRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  topicAddInput: {
+    flex: 1,
+    fontFamily: fonts.monoRegular,
+    fontSize: 12,
+    color: colors.text,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderRadius: radius.md,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  topicAddBtn: {
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  topicAddBtnText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.accent },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10, paddingBottom: 80, paddingHorizontal: 24 },
   centerText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.4, color: colors.textFaint, textAlign: 'center' },
   centerHint: { fontFamily: fonts.monoRegular, fontSize: 9, letterSpacing: 1, color: colors.textFaint, textAlign: 'center' },
@@ -928,7 +999,6 @@ const styles = StyleSheet.create({
     borderColor: colors.hairline,
   },
   connYt: { borderColor: 'rgba(61, 220, 132, 0.5)' },
-  connTt: { borderColor: 'rgba(0, 229, 255, 0.5)' },
   connActive: { backgroundColor: colors.surfaceRaised },
   connText: { fontFamily: fonts.mono, fontSize: 8, letterSpacing: 0.8, color: colors.textFaint },
 
@@ -992,8 +1062,6 @@ const styles = StyleSheet.create({
   },
   toastText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.accent },
 
-  prebuffer: { position: 'absolute', width: 1, height: 1, opacity: 0, overflow: 'hidden' },
-  hidden: { width: 1, height: 1 },
 
   fallback: { flex: 1, marginHorizontal: 16, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: colors.surface },
   fallbackBanner: {
@@ -1016,8 +1084,10 @@ const styles = StyleSheet.create({
     bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
     backgroundColor: colors.bg,
   },
+  webLoadingText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 1.6, color: colors.textFaint },
   webGhostHint: { position: 'absolute', left: 12, bottom: 12 },
   webGhostText: {
     fontFamily: fonts.mono,

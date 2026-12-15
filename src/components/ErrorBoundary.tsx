@@ -13,9 +13,19 @@ type State = { error: Error | null };
  */
 export class ErrorBoundary extends React.Component<Props, State> {
   state: State = { error: null };
+  private mounted = false;
+  private navRetries = 0;
 
   static getDerivedStateFromError(error: Error): State {
     return { error };
+  }
+
+  componentDidMount() {
+    this.mounted = true;
+  }
+
+  componentWillUnmount() {
+    this.mounted = false;
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo) {
@@ -24,6 +34,19 @@ export class ErrorBoundary extends React.Component<Props, State> {
       error?.message,
       (info?.componentStack ?? '').split('\n').slice(0, 6).join('\n'),
     );
+    // Container-restore race (seen right after a native crash relaunch):
+    // "Couldn't find a navigation object" while the navigator context is
+    // briefly gone. It normally reappears within a moment — retry instead of
+    // parking the user on the fallback screen. Bounded so a real fault still
+    // stops on the RELOAD button.
+    if (/navigation object|NavigationContainer/i.test(error?.message ?? '')) {
+      this.navRetries += 1;
+      if (this.navRetries <= 6) {
+        setTimeout(() => {
+          if (this.mounted && this.state.error) this.setState({ error: null });
+        }, 900);
+      }
+    }
   }
 
   render() {

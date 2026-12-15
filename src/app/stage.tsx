@@ -1,12 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Modal, PanResponder, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { StageVisualizer } from '../visualizer/StageVisualizer';
-import { WaveformScrubber } from '../components/WaveformScrubber';
 import { usePlayer } from '../stores/playerStore';
 import { getLyrics, activeLineIndex, type LyricsPayload } from '../services/lyrics';
 import { useSettings } from '../stores/settingsStore';
@@ -15,15 +14,107 @@ import { ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 /**
- * STAGE MODE — portrait, per the chosen redesign:
+ * STAGE MODE — exactly the chosen redesign (portrait):
  * translucent top bar · STAGE MODE display · FFT bars + ribbon over a floor
- * glow · circular transport · pill row (EQ / VOLUME / SLEEP / SHARE).
- * Keeps lyrics, viz-mode cycling, waveform A-B scrubbing and sleep timer.
+ * glow · circular transport · EQ + SHARE pills.
+ * Lyrics live behind the top-right button; viz mode / sleep / volume moved to
+ * Settings so the stage stays clean.
  */
 export default function StageScreen() {
   const router = useRouter();
-  const { current, playing, positionMs, durationMs, shuffle, repeatMode, sleepRemainingMs, abLoopA, abLoopB } =
-    usePlayer();
+  const {
+    current,
+    playing,
+    positionMs,
+    durationMs,
+    shuffle,
+    repeatMode,
+    sleepRemainingMs,
+    queue,
+    index,
+    abLoopA,
+    abLoopB,
+  } = usePlayer();
+  // A→B loop: A lives here until B is set — native only loops when BOTH ends
+  // exist, so a lone A must never reach setABLoop(a, 0).
+  const [abLocal, setAbLocal] = useState(0);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [sleepOpen, setSleepOpen] = useState(false);
+  const defaultSleepMinutes = useSettings((s) => s.defaultSleepMinutes);
+  const setSetting = useSettings((s) => s.set);
+  const [sleepMinutes, setSleepMinutes] = useState(defaultSleepMinutes || 30);
+  const abActive = abLoopA > 0 && abLoopB > 0;
+  const onPressAb = () => {
+    if (abActive) {
+      void btPlayer.clearABLoop();
+      setAbLocal(0);
+      return;
+    }
+    if (abLocal <= 0) {
+      setAbLocal(positionMs);
+      return;
+    }
+    if (positionMs > abLocal + 500) {
+      void btPlayer.setABLoop(abLocal, positionMs);
+      setAbLocal(0);
+    } else {
+      setAbLocal(0);
+    }
+  };
+  const favorites = useSettings((s) => s.favorites);
+  const toggleFavorite = useSettings((s) => s.toggleFavorite);
+
+  // ── timeline: drag to seek (PanResponder — no extra deps) ──
+  const posRef = useRef(0);
+  const durRef = useRef(0);
+  const barWRef = useRef(1);
+  const startFxRef = useRef(0);
+  const [scrubPct, setScrubPct] = useState<number | null>(null);
+  useEffect(() => {
+    posRef.current = positionMs;
+  }, [positionMs]);
+  useEffect(() => {
+    durRef.current = durationMs;
+  }, [durationMs]);
+  const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  // live scrub value for the release handler without recreating the responder
+  const scrubPctRef = useRef<number | null>(null);
+  useEffect(() => {
+    scrubPctRef.current = scrubPct;
+  }, [scrubPct]);
+  const panResponder = useMemo(
+    () =>
+      // Refs are read only inside gesture callbacks (never during render) —
+      // the compiler can't see that through PanResponder.create.
+      // eslint-disable-next-line react-hooks/refs
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderGrant: (e) => {
+          startFxRef.current = clamp01(e.nativeEvent.locationX / Math.max(1, barWRef.current));
+          setScrubPct(startFxRef.current);
+        },
+        onPanResponderMove: (_, gs) => {
+          setScrubPct(clamp01(startFxRef.current + gs.dx / Math.max(1, barWRef.current)));
+        },
+        onPanResponderRelease: () => {
+          const fx = scrubPctRef.current;
+          setScrubPct(null);
+          const dur = durRef.current;
+          if (dur > 0 && fx != null) void btPlayer.seekTo(Math.max(0, Math.min(dur, fx * dur)));
+        },
+        onPanResponderTerminate: () => setScrubPct(null),
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const fmtT = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const shownPct = scrubPct ?? (durationMs > 0 ? Math.min(1, positionMs / durationMs) : 0);
+  const currentId = current?.id ?? '';
   // ENGINE 3: LYRICS karaoke panel (LRCLIB / sibling .lrc / offline cache)
   const [lyricsOpen, setLyricsOpen] = useState(false);
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -68,24 +159,12 @@ export default function StageScreen() {
     lyricsScrollRef.current?.scrollTo({ y, animated: true });
   }, [lyricIdx, lyricsOpen]);
   const preset = useSettings((s) => s.activePreset);
-  const volume = useSettings((s) => s.volumePercent);
-  const setSetting = useSettings((s) => s.set);
-  const vizMode = useSettings((s) => s.vizMode);
-  const [sleepMenu, setSleepMenu] = useState(false);
-  const [volumeOpen, setVolumeOpen] = useState(false);
-  const volTrackW = useRef(1);
 
   useEffect(() => {
     void ensureVisualizer();
   }, []);
 
   const musungo = preset === 'musungo';
-
-  const applyVolume = (fraction: number) => {
-    const v = Math.round(Math.max(0, Math.min(1, fraction)) * 150);
-    setSetting('volumePercent', v);
-    btPlayer.setVolume(v);
-  };
 
   const shareTrack = () => {
     const msg = `${current?.title ?? 'BT Player'}${current?.artist ? ` — ${current.artist}` : ''}`;
@@ -98,7 +177,7 @@ export default function StageScreen() {
       <StageVisualizer active />
 
       <SafeAreaView style={styles.ui} edges={['top', 'bottom', 'left', 'right']}>
-        {/* translucent top bar — back · centered title/artist · lyrics/viz */}
+        {/* translucent top bar — back · centered title/artist · lyrics */}
         <Animated.View entering={FadeIn.duration(300)} style={styles.topBar}>
           <Pressable style={styles.iconBtn} onPress={() => router.back()} hitSlop={10}>
             <Ionicons name="chevron-back" size={22} color={colors.text} />
@@ -118,17 +197,6 @@ export default function StageScreen() {
             hitSlop={10}
           >
             <Ionicons name="text" size={18} color={lyricsOpen ? colors.accent : colors.textDim} />
-          </Pressable>
-          <Pressable
-            style={[styles.iconBtn, vizMode !== 'full' && styles.iconBtnOn]}
-            hitSlop={10}
-            onPress={() => {
-              const order = (['full', 'disc', 'terrain', 'ribbon'] as const);
-              const next = order[(order.indexOf(vizMode) + 1) % order.length];
-              setSetting('vizMode', next);
-            }}
-          >
-            <Ionicons name="color-filter-outline" size={18} color={vizMode !== 'full' ? colors.accent : colors.textDim} />
           </Pressable>
         </Animated.View>
 
@@ -185,42 +253,29 @@ export default function StageScreen() {
           <View style={styles.spacer} />
         )}
 
-        {/* floor glow strip — implies the mock's wet-floor reflection */}
-        {!lyricsOpen ? <View style={styles.floorGlow} pointerEvents="none" /> : null}
-
-        {/* scrub row — shuffle · waveform · repeat */}
-        <Animated.View entering={FadeIn.duration(320)} style={styles.scrubRow}>
-          <Pressable
-            hitSlop={8}
-            onPress={() => btPlayer.setShuffle(!shuffle)}
-            style={[styles.scrubSideBtn, shuffle && styles.scrubSideBtnOn]}
+        {/* timeline — drag to seek */}
+        <Animated.View entering={FadeIn.duration(340)} style={styles.timelineWrap}>
+          <Text style={styles.timeText}>{fmtT(scrubPct != null ? shownPct * durationMs : positionMs)}</Text>
+          <View
+            style={styles.timelineHit}
+            onLayout={(e) => {
+              barWRef.current = e.nativeEvent.layout.width;
+            }}
+            {...panResponder.panHandlers}
           >
-            <Ionicons name="shuffle" size={16} color={shuffle ? colors.accent : colors.textDim} />
-          </Pressable>
-          <View style={styles.scrubCenter}>
-            <WaveformScrubber
-              uri={current?.uri ?? null}
-              positionMs={positionMs}
-              durationMs={durationMs}
-              abLoopA={abLoopA}
-              abLoopB={abLoopB}
-              onSeek={(ms) => btPlayer.seekTo(ms)}
-              onSetAB={(a, b) => {
-                if (a < 0) btPlayer.clearABLoop();
-                else if (b != null) btPlayer.setABLoop(a, b);
-                else btPlayer.setABLoop(a, a + 1000);
-              }}
-            />
+            <View style={styles.timelineTrack}>
+              <View style={[styles.timelineFill, { width: `${shownPct * 100}%` }]} />
+              <View style={[styles.timelineThumb, { left: `${shownPct * 100}%` }]} />
+            </View>
           </View>
-          <Pressable
-            hitSlop={8}
-            onPress={() => btPlayer.setRepeatMode((repeatMode + 1) % 3)}
-            style={[styles.scrubSideBtn, repeatMode > 0 && styles.scrubSideBtnOn]}
-          >
-            <Ionicons name="repeat" size={16} color={repeatMode > 0 ? colors.accent : colors.textDim} />
-            {repeatMode === 2 ? <Text style={styles.repeatOne}>1</Text> : null}
-          </Pressable>
+          <Text style={styles.timeText}>{fmtT(durationMs)}</Text>
         </Animated.View>
+
+        {queue.length > 1 ? (
+          <Text style={styles.nextUp} numberOfLines={1}>
+            NEXT: {queue[(index + 1) % queue.length]?.title ?? '—'}
+          </Text>
+        ) : null}
 
         {/* circular transport — prev · big play · next */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.transport}>
@@ -235,87 +290,208 @@ export default function StageScreen() {
           </Pressable>
         </Animated.View>
 
-        {/* volume slider (toggled by the VOLUME pill) */}
-        {volumeOpen ? (
-          <Animated.View entering={FadeIn.duration(180)} exiting={FadeOut.duration(140)} style={styles.volRow}>
-            <Ionicons name="volume-low" size={15} color={colors.textDim} />
-            <Pressable
-              style={styles.volTrack}
-              onLayout={(e) => {
-                volTrackW.current = e.nativeEvent.layout.width || 1;
-              }}
-              onPress={(e) => applyVolume(e.nativeEvent.locationX / volTrackW.current)}
-            >
-              <View style={[styles.volFill, { width: `${Math.min(100, (volume / 150) * 100)}%` }]} />
-            </Pressable>
-            <Text style={styles.volVal}>{volume}%</Text>
-          </Animated.View>
-        ) : null}
-
-        {/* pill row — EQ · VOLUME · SLEEP · SHARE */}
+        {/* pills — EQ · SHARE (per the chosen mock) */}
         <Animated.View entering={FadeIn.duration(340)} style={styles.pillsRow}>
           <Pressable style={styles.pill} onPress={() => router.push('/dsp')}>
             <Ionicons name="options-outline" size={15} color={colors.text} />
             <Text style={styles.pillText}>EQ</Text>
           </Pressable>
-          <Pressable
-            style={[styles.pill, volumeOpen && styles.pillOn]}
-            onPress={() => setVolumeOpen((v) => !v)}
-          >
-            <Ionicons name="volume-high-outline" size={15} color={volumeOpen ? colors.accent : colors.text} />
-            <Text style={[styles.pillText, volumeOpen && styles.pillTextOn]}>VOLUME</Text>
-          </Pressable>
-          <View style={styles.sleepBox}>
-            <Pressable
-              style={[styles.pill, (sleepMenu || sleepRemainingMs >= 0) && styles.pillOn]}
-              onPress={() => setSleepMenu((m) => !m)}
-            >
-              <Ionicons name="moon-outline" size={15} color={sleepRemainingMs >= 0 ? colors.accent : colors.text} />
-              <Text style={[styles.pillText, sleepRemainingMs >= 0 && styles.pillTextOn]}>
-                {sleepRemainingMs >= 0 ? fmtHms(sleepRemainingMs) : 'SLEEP'}
-              </Text>
-            </Pressable>
-            {sleepMenu ? (
-              <View style={styles.sleepMenu}>
-                {[15, 30, 60].map((m) => (
-                  <Pressable
-                    key={m}
-                    style={styles.sleepItem}
-                    onPress={() => {
-                      btPlayer.setSleepTimer(m * 60);
-                      setSleepMenu(false);
-                    }}
-                  >
-                    <Text style={styles.sleepItemText}>{m}m</Text>
-                  </Pressable>
-                ))}
-                <Pressable
-                  style={styles.sleepItem}
-                  onPress={() => {
-                    btPlayer.clearSleepTimer();
-                    setSleepMenu(false);
-                  }}
-                >
-                  <Text style={[styles.sleepItemText, { color: colors.danger }]}>OFF</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
           <Pressable style={styles.pill} onPress={shareTrack}>
             <Ionicons name="share-outline" size={15} color={colors.text} />
             <Text style={styles.pillText}>SHARE</Text>
           </Pressable>
         </Animated.View>
+
+        {/* options row — shuffle · repeat · favorite · sleep */}
+        <Animated.View entering={FadeIn.duration(340)} style={[styles.pillsRow, { paddingBottom: 14 }]}>
+          <Pressable
+            style={[styles.pill, shuffle && styles.pillOn]}
+            onPress={() => void btPlayer.setShuffle(!shuffle)}
+          >
+            <Ionicons name="shuffle" size={15} color={shuffle ? colors.accent : colors.text} />
+            <Text style={[styles.pillText, shuffle && { color: colors.accent }]}>SHUFFLE</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, repeatMode > 0 && styles.pillOn]}
+            onPress={() => void btPlayer.setRepeatMode((repeatMode + 1) % 3)}
+          >
+            <Ionicons
+              name={repeatMode === 2 ? 'repeat' : 'repeat-outline'}
+              size={15}
+              color={repeatMode > 0 ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, repeatMode > 0 && { color: colors.accent }]}>
+              {repeatMode === 0 ? 'REPEAT' : repeatMode === 1 ? 'ALL' : 'ONE'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, !!favorites[currentId] && styles.pillOn]}
+            onPress={() => currentId && toggleFavorite(currentId)}
+          >
+            <Ionicons
+              name={favorites[currentId] ? 'heart' : 'heart-outline'}
+              size={15}
+              color={favorites[currentId] ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, favorites[currentId] && { color: colors.accent }]}>
+              HEART
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, sleepRemainingMs > 0 && styles.pillOn]}
+            onPress={() => {
+              if (sleepRemainingMs > 0) void btPlayer.clearSleepTimer();
+              else {
+                setSleepMinutes(defaultSleepMinutes || 30);
+                setSleepOpen(true);
+              }
+            }}
+          >
+            <Ionicons
+              name="timer-outline"
+              size={15}
+              color={sleepRemainingMs > 0 ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, sleepRemainingMs > 0 && { color: colors.accent }]}>
+              {sleepRemainingMs > 0 ? `${Math.ceil(sleepRemainingMs / 60_000)}M` : 'SLEEP'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, (abActive || abLocal > 0) && styles.pillOn]}
+            onPress={onPressAb}
+            onLongPress={() => {
+              void btPlayer.clearABLoop();
+              setAbLocal(0);
+            }}
+          >
+            <Text
+              style={[styles.pillText, (abActive || abLocal > 0) && { color: colors.accent }]}
+            >
+              {abActive ? 'A→B' : abLocal > 0 ? `A ${fmtT(abLocal)}` : 'A-B'}
+            </Text>
+          </Pressable>
+          <Pressable
+            style={[styles.pill, queueOpen && styles.pillOn]}
+            onPress={() => setQueueOpen(true)}
+          >
+            <Ionicons
+              name="list-outline"
+              size={15}
+              color={queueOpen ? colors.accent : colors.text}
+            />
+            <Text style={[styles.pillText, queueOpen && { color: colors.accent }]}>QUEUE</Text>
+          </Pressable>
+        </Animated.View>
+
+        {/* queue drawer — jump · remove · see what's next */}
+        {queueOpen ? (
+          <Modal visible animationType="slide" transparent onRequestClose={() => setQueueOpen(false)}>
+            <Pressable style={styles.queueBackdrop} onPress={() => setQueueOpen(false)}>
+              <Pressable style={styles.queueCard} onPress={() => {}}>
+                <View style={styles.queueHead}>
+                  <Text style={styles.queueHeading}>UP NEXT · {queue.length} TRACKS</Text>
+                  <Pressable hitSlop={8} onPress={() => setQueueOpen(false)}>
+                    <Ionicons name="close" size={22} color={colors.textDim} />
+                  </Pressable>
+                </View>
+                <ScrollView style={{ maxHeight: 440 }}>
+                  {queue.map((q, i) => (
+                    <View
+                      key={`${q.id}-${i}`}
+                      style={[styles.queueRow, i === index && styles.queueRowCurrent]}
+                    >
+                      <Pressable
+                        style={styles.queueMain}
+                        onPress={() => {
+                          void btPlayer.setQueue(queue, i, 0);
+                          setQueueOpen(false);
+                        }}
+                      >
+                        <Text
+                          style={[styles.queueIdx, i === index && { color: colors.accent }]}
+                        >
+                          {i + 1}
+                        </Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.queueTitleText} numberOfLines={1}>
+                            {q.title}
+                          </Text>
+                          <Text style={styles.queueSub} numberOfLines={1}>
+                            {q.artist}
+                          </Text>
+                        </View>
+                        {i === index ? (
+                          <Ionicons name="volume-medium" size={16} color={colors.accent} />
+                        ) : null}
+                      </Pressable>
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => {
+                          if (queue.length <= 1) return;
+                          void btPlayer.removeQueueItem(i);
+                          usePlayer
+                            .getState()
+                            .setQueue(queue.filter((_, j) => j !== i));
+                        }}
+                      >
+                        <Ionicons name="remove-circle-outline" size={20} color={colors.danger} />
+                      </Pressable>
+                    </View>
+                  ))}
+                </ScrollView>
+              </Pressable>
+            </Pressable>
+          </Modal>
+        ) : null}
+
+        {sleepOpen ? (
+          <Modal visible animationType="fade" transparent onRequestClose={() => setSleepOpen(false)}>
+            <Pressable style={styles.queueBackdrop} onPress={() => setSleepOpen(false)}>
+              <Pressable style={styles.queueCard} onPress={() => {}}>
+                <View style={styles.queueHead}>
+                  <Text style={styles.queueHeading}>AUTO STOP TIMER</Text>
+                  <Pressable hitSlop={8} onPress={() => setSleepOpen(false)}>
+                    <Ionicons name="close" size={22} color={colors.textDim} />
+                  </Pressable>
+                </View>
+                <Text style={styles.sleepHint}>
+                  PAUSE MUSIC AFTER THE SELECTED TIME
+                </Text>
+                <View style={styles.sleepOptions}>
+                  {[5, 10, 15, 30, 45, 60, 90, 120].map((minutes) => (
+                    <Pressable
+                      key={minutes}
+                      style={[styles.sleepOption, sleepMinutes === minutes && styles.pillOn]}
+                      onPress={() => setSleepMinutes(minutes)}
+                    >
+                      <Text
+                        style={[
+                          styles.sleepOptionText,
+                          sleepMinutes === minutes && { color: colors.accent },
+                        ]}
+                      >
+                        {minutes < 60 ? `${minutes} MIN` : `${minutes / 60} H`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable
+                  style={styles.sleepStart}
+                  onPress={() => {
+                    setSetting('defaultSleepMinutes', sleepMinutes);
+                    void btPlayer.setSleepTimer(sleepMinutes * 60);
+                    setSleepOpen(false);
+                  }}
+                >
+                  <Text style={styles.sleepStartText}>START · {sleepMinutes} MIN</Text>
+                </Pressable>
+              </Pressable>
+            </Pressable>
+          </Modal>
+        ) : null}
       </SafeAreaView>
     </View>
   );
-}
-
-function fmtHms(ms: number): string {
-  const total = Math.ceil(ms / 1000);
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
 const styles = StyleSheet.create({
@@ -368,25 +544,6 @@ const styles = StyleSheet.create({
   },
 
   spacer: { flex: 1 },
-  floorGlow: {
-    height: 64,
-    marginHorizontal: 40,
-    marginBottom: -18,
-    borderRadius: 60,
-    backgroundColor: 'rgba(255, 107, 0, 0.10)',
-  },
-
-  /* ── scrub row ── */
-  scrubRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14 },
-  scrubCenter: { flex: 1 },
-  scrubSideBtn: { padding: 9, alignItems: 'center', justifyContent: 'center' },
-  scrubSideBtnOn: {
-    backgroundColor: colors.accentSoft,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  repeatOne: { fontFamily: fonts.mono, fontSize: 8, color: colors.accent, marginTop: -3 },
 
   /* ── transport ── */
   transport: {
@@ -420,60 +577,121 @@ const styles = StyleSheet.create({
     elevation: 12,
   },
 
-  /* ── volume ── */
-  volRow: {
+  /* ── pills ── */
+  timelineWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginHorizontal: 26,
-    backgroundColor: colors.glass,
-    borderWidth: 1,
-    borderColor: colors.glassBorder,
-    borderRadius: radius.pill,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingHorizontal: 22,
+    paddingBottom: 14,
   },
-  volTrack: { flex: 1, height: 6, borderRadius: 3, backgroundColor: colors.surfaceRaised, overflow: 'hidden' },
-  volFill: { height: 6, borderRadius: 3, backgroundColor: colors.accent },
-  volVal: { fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: 1, color: colors.textDim, width: 42, textAlign: 'right' },
-
-  /* ── pills ── */
+  timelineHit: { flex: 1, paddingVertical: 10, justifyContent: 'center' },
+  timelineTrack: {
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    justifyContent: 'center',
+  },
+  timelineFill: {
+    position: 'absolute',
+    left: 0,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.accent,
+  },
+  timelineThumb: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: colors.accent,
+    marginLeft: -6,
+  },
+  timeText: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.textDim, minWidth: 34, textAlign: 'center' },
   pillsRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    flexWrap: 'wrap',
+    rowGap: 10,
     gap: 10,
     paddingHorizontal: 14,
     paddingBottom: 6,
   },
+  pillOn: { borderColor: colors.accent, backgroundColor: 'rgba(255,107,0,0.12)' },
+  nextUp: {
+    fontFamily: fonts.monoRegular,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    color: colors.textFaint,
+    textAlign: 'center',
+    paddingBottom: 10,
+    paddingHorizontal: 30,
+  },
+  queueBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(6, 7, 9, 0.88)',
+    justifyContent: 'center',
+    paddingHorizontal: 22,
+  },
+  queueCard: {
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
+  },
+  queueHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  queueHeading: { fontFamily: fonts.mono, fontSize: 11.5, letterSpacing: 1.6, color: colors.text },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.hairline,
+    paddingVertical: 4,
+  },
+  queueRowCurrent: { backgroundColor: 'rgba(255,107,0,0.08)', borderRadius: 8 },
+  queueMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 8 },
+  queueIdx: { fontFamily: fonts.mono, fontSize: 11, color: colors.textFaint, width: 22, textAlign: 'center' },
+  queueTitleText: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text },
+  queueSub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginTop: 2 },
+  sleepHint: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginBottom: 12 },
+  sleepOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sleepOption: {
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  sleepOptionText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 0.8, color: colors.textDim },
+  sleepStart: {
+    marginTop: 14,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    borderRadius: radius.md,
+    paddingVertical: 12,
+  },
+  sleepStartText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.bg },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 15,
-    paddingVertical: 11,
+    paddingHorizontal: 22,
+    paddingVertical: 12,
     borderRadius: radius.pill,
     backgroundColor: 'rgba(18, 20, 26, 0.92)',
     borderWidth: 1,
     borderColor: colors.hairline,
   },
-  pillOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
-  pillText: { fontFamily: fonts.bodyMedium, fontSize: 12, letterSpacing: 1.2, color: colors.text },
-  pillTextOn: { color: colors.accent },
-  sleepBox: { position: 'relative' },
-  sleepMenu: {
-    position: 'absolute',
-    bottom: '110%',
-    left: 0,
-    backgroundColor: colors.surfaceRaised,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    overflow: 'hidden',
-    zIndex: 30,
-  },
-  sleepItem: { paddingHorizontal: 18, paddingVertical: 9 },
-  sleepItemText: { fontFamily: fonts.mono, fontSize: 11, color: colors.text },
+  pillText: { fontFamily: fonts.bodyMedium, fontSize: 13, letterSpacing: 1.4, color: colors.text },
 
   /* ── lyrics ── */
   lyricsPanel: {
