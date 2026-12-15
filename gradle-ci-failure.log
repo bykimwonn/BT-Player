@@ -262,3 +262,6 @@ C/C++: -- LOG     : /usr/local/lib/android/sdk/ndk/27.1.12297006/toolchains/llvm
 > Task :react-native-worklets:copyReleaseJniLibsProjectOnly
 > Task :react-native-reanimated:externalNativeBuildRelease
 > Task :react-native-reanimated:prefabReleasePackage
+> Task :shopify_react-native-skia:buildCMakeRelWithDebInfo[arm64-v8a]
+> Task :shopify_react-native-skia:externalNativeBuildRelease
+> Task :shopify_react-native-skia:prefabReleasePackage
