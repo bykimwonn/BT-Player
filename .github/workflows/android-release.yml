@@ -139,6 +139,10 @@ jobs:
           free -h
           df -h /
 
+      - name: Run Offline Vault HTTP policy tests
+        working-directory: android
+        run: ./gradlew :bt-player-core:testReleaseUnitTest --console=plain --max-workers=1
+
       - name: Diagnose engine dependencies
         working-directory: android
         run: |
