@@ -260,6 +260,8 @@ jobs:
           if [ -f "$LOG" ]; then
             echo "--- Gradle failure summary ---"
             grep -E "^e: |FAILED|FAILURE:|What went wrong|Unresolved reference" "$LOG" | tail -120 || true
+            ERRORS="$(grep -E '^e: |^FAILURE:|^Execution failed for task' "$LOG" | tail -20 | tr '\n' ';' | sed 's/%/%25/g; s/\r/%0D/g')"
+            if [ -n "$ERRORS" ]; then echo "::error title=Gradle compiler failure::$ERRORS"; fi
             echo "--- Gradle log tail ---"
             tail -120 "$LOG"
           else
