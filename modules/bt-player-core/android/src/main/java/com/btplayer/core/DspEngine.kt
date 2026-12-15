@@ -187,7 +187,7 @@ class DspEngine private constructor(private val context: Context) {
   }
 
   @Synchronized
-  fun setAutoLevelDb(db: Float) {
+  fun setAutoLevel(db: Float) {
     val from = autoLevelDb
     val to = db.coerceIn(-5f, 0f)
     val token = ++gainRampToken
