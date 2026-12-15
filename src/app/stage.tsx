@@ -39,6 +39,10 @@ export default function StageScreen() {
   // exist, so a lone A must never reach setABLoop(a, 0).
   const [abLocal, setAbLocal] = useState(0);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [sleepOpen, setSleepOpen] = useState(false);
+  const defaultSleepMinutes = useSettings((s) => s.defaultSleepMinutes);
+  const setSetting = useSettings((s) => s.set);
+  const [sleepMinutes, setSleepMinutes] = useState(defaultSleepMinutes || 30);
   const abActive = abLoopA > 0 && abLoopB > 0;
   const onPressAb = () => {
     if (abActive) {
@@ -337,7 +341,10 @@ export default function StageScreen() {
             style={[styles.pill, sleepRemainingMs > 0 && styles.pillOn]}
             onPress={() => {
               if (sleepRemainingMs > 0) void btPlayer.clearSleepTimer();
-              else void btPlayer.setSleepTimer(1800);
+              else {
+                setSleepMinutes(defaultSleepMinutes || 30);
+                setSleepOpen(true);
+              }
             }}
           >
             <Ionicons
@@ -346,7 +353,7 @@ export default function StageScreen() {
               color={sleepRemainingMs > 0 ? colors.accent : colors.text}
             />
             <Text style={[styles.pillText, sleepRemainingMs > 0 && { color: colors.accent }]}>
-              {sleepRemainingMs > 0 ? '30M' : 'SLEEP'}
+              {sleepRemainingMs > 0 ? `${Math.ceil(sleepRemainingMs / 60_000)}M` : 'SLEEP'}
             </Text>
           </Pressable>
           <Pressable
@@ -432,6 +439,52 @@ export default function StageScreen() {
                     </View>
                   ))}
                 </ScrollView>
+              </Pressable>
+            </Pressable>
+          </Modal>
+        ) : null}
+
+        {sleepOpen ? (
+          <Modal visible animationType="fade" transparent onRequestClose={() => setSleepOpen(false)}>
+            <Pressable style={styles.queueBackdrop} onPress={() => setSleepOpen(false)}>
+              <Pressable style={styles.queueCard} onPress={() => {}}>
+                <View style={styles.queueHead}>
+                  <Text style={styles.queueHeading}>AUTO STOP TIMER</Text>
+                  <Pressable hitSlop={8} onPress={() => setSleepOpen(false)}>
+                    <Ionicons name="close" size={22} color={colors.textDim} />
+                  </Pressable>
+                </View>
+                <Text style={styles.sleepHint}>
+                  PAUSE MUSIC AFTER THE SELECTED TIME
+                </Text>
+                <View style={styles.sleepOptions}>
+                  {[5, 10, 15, 30, 45, 60, 90, 120].map((minutes) => (
+                    <Pressable
+                      key={minutes}
+                      style={[styles.sleepOption, sleepMinutes === minutes && styles.pillOn]}
+                      onPress={() => setSleepMinutes(minutes)}
+                    >
+                      <Text
+                        style={[
+                          styles.sleepOptionText,
+                          sleepMinutes === minutes && { color: colors.accent },
+                        ]}
+                      >
+                        {minutes < 60 ? `${minutes} MIN` : `${minutes / 60} H`}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable
+                  style={styles.sleepStart}
+                  onPress={() => {
+                    setSetting('defaultSleepMinutes', sleepMinutes);
+                    void btPlayer.setSleepTimer(sleepMinutes * 60);
+                    setSleepOpen(false);
+                  }}
+                >
+                  <Text style={styles.sleepStartText}>START · {sleepMinutes} MIN</Text>
+                </Pressable>
               </Pressable>
             </Pressable>
           </Modal>
@@ -609,6 +662,24 @@ const styles = StyleSheet.create({
   queueIdx: { fontFamily: fonts.mono, fontSize: 11, color: colors.textFaint, width: 22, textAlign: 'center' },
   queueTitleText: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text },
   queueSub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginTop: 2 },
+  sleepHint: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textFaint, marginBottom: 12 },
+  sleepOptions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  sleepOption: {
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  sleepOptionText: { fontFamily: fonts.mono, fontSize: 10, letterSpacing: 0.8, color: colors.textDim },
+  sleepStart: {
+    marginTop: 14,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    borderRadius: radius.md,
+    paddingVertical: 12,
+  },
+  sleepStartText: { fontFamily: fonts.mono, fontSize: 11, letterSpacing: 1, color: colors.bg },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',

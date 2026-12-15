@@ -359,14 +359,26 @@ function SongsArranger({
                   >
                     <Ionicons name="reorder-three" size={22} color={colors.textDim} />
                   </Pressable>
-                  <View style={styles.pickMeta}>
+                  <Pressable
+                    style={styles.pickMeta}
+                    onPress={() => {
+                      const playable = rows
+                        .map((row) => libraryById.get(row.id))
+                        .filter((track): track is LibraryTrack => !!track);
+                      const selectedIndex = playable.findIndex((track) => track.id === item.id);
+                      if (selectedIndex >= 0) {
+                        playAudioQueue(toQueue(playable), selectedIndex, 0);
+                        void ensureVisualizer();
+                      }
+                    }}
+                  >
                     <Text style={styles.pickTitle} numberOfLines={1}>
                       {item.title}
                     </Text>
                     <Text style={styles.pickSub} numberOfLines={1}>
-                      {item.sub}
+                      {item.sub} · TAP TO PLAY
                     </Text>
-                  </View>
+                  </Pressable>
                   <Pressable
                     hitSlop={6}
                     onPress={() => setIds((prev) => prev.filter((x) => x !== item.id))}

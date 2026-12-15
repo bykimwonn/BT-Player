@@ -198,6 +198,32 @@ object RollingPool {
           val id = o.optString("videoId").trim()
           val url = o.optString("url").trim()
           if (id.isEmpty() || url.isEmpty()) continue
+          // A failed URL is usually short-lived or rejected (403). The next
+          // feed cycle resolves a fresh URL for the same id; refresh only a
+          // failed queued row, never replace a ready or currently-downloading row.
+          val existing = db.rawQuery(
+            "SELECT status, attempts FROM rolling_feed_pool WHERE video_id=?",
+            arrayOf(id)
+          ).use { c -> if (c.moveToFirst()) c.getString(0) to c.getInt(1) else null }
+          if (existing != null) {
+            if (existing.first == STATUS_QUEUED && existing.second > 0) {
+              val changed = db.update(
+                "rolling_feed_pool",
+                ContentValues().apply {
+                  put("stream_url", url)
+                  put("title", o.optString("title", "Untitled"))
+                  put("creator", o.optString("creator", "Unknown"))
+                  put("topic_tag", o.optString("topic", "For You"))
+                  put("duration_ms", o.optLong("durationMs", 0L))
+                  put("attempts", 0)
+                },
+                "video_id=? AND status=? AND attempts>0",
+                arrayOf(id, STATUS_QUEUED)
+              )
+              if (changed > 0) added++
+            }
+            continue
+          }
           val cv = ContentValues().apply {
             put("video_id", id)
             put("stream_url", url)
@@ -619,7 +645,17 @@ object RollingPool {
       conn.instanceFollowRedirects = true
       conn.connectTimeout = 15_000
       conn.readTimeout = 30_000
-      conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+      // Match the Android player client used to obtain the signed URL. Some
+      // googlevideo hosts reject generic Chrome UAs or requests without a
+      // YouTube origin/referrer, returning 403 for an otherwise valid URL.
+      conn.setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 14) gzip")
+      conn.setRequestProperty("Referer", "https://www.youtube.com/")
+      conn.setRequestProperty("Origin", "https://www.youtube.com")
+      conn.setRequestProperty("Accept", "*/*")
+      conn.setRequestProperty("Accept-Encoding", "identity")
+      conn.setRequestProperty("Range", "bytes=0-")
+      val cookie = android.webkit.CookieManager.getInstance().getCookie("https://www.youtube.com")
+      if (!cookie.isNullOrEmpty()) conn.setRequestProperty("Cookie", cookie)
       val code = conn.responseCode
       if (code !in 200..299) throw java.io.IOException("HTTP $code")
       // Guard: a watch-page / consent / error response must never be saved as

@@ -66,8 +66,6 @@ export default function TheaterScreen() {
   const [rate, setRate] = useState(speed);
   const [contentFit, setContentFit] = useState<'contain' | 'cover'>(pinchMode === 'fill' ? 'cover' : 'contain');
   const [rotation, setRotation] = useState(0);
-  const [mediaRotation, setMediaRotation] = useState(0);
-  const effectiveRotation = ((rotation + mediaRotation) % 360 + 360) % 360;
   const [brightnessDelta, setBrightnessDelta] = useState<number | null>(null);
   const [volumeShown, setVolumeShown] = useState<number | null>(null);
   const [scrubShown, setScrubShown] = useState<number | null>(null);
@@ -151,10 +149,6 @@ export default function TheaterScreen() {
         setPositionSec(e.currentTime);
         const d = player.duration;
         if (Number.isFinite(d)) setDurationSec(d);
-      }),
-      player.addListener('videoSizeChange', ({ rotationDegrees }) => {
-        const deg = Number(rotationDegrees) || 0;
-        setMediaRotation(((deg % 360) + 360) % 360);
       }),
       player.addListener('statusChange', ({ status }) => {
         if (status === 'readyToPlay') {
@@ -560,7 +554,7 @@ export default function TheaterScreen() {
               active
               style={StyleSheet.absoluteFill}
               contentFit={contentFit}
-              rotation={effectiveRotation}
+              rotation={rotation}
             />
           </Animated.View>
 
@@ -678,7 +672,7 @@ export default function TheaterScreen() {
               hitSlop={10}
               onPress={() => setRotation((r) => (r + 90) % 360)}
             >
-              <Text style={styles.speedText}>{effectiveRotation}°</Text>
+              <Text style={styles.speedText}>{rotation}°</Text>
             </Pressable>
           </View>
 

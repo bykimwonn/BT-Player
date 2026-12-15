@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.media3.ui.PlayerView
@@ -72,23 +73,24 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
       val lp = playerView.layoutParams as LayoutParams
       playerView.rotation = rotationDeg.toFloat()
       if ((rotationDeg == 90 || rotationDeg == 270) && w > 0 && h > 0) {
-        // Box-swap: lay the player out transposed (h×w), center it in the
-        // host, then rotate — the rotated box maps EXACTLY onto the host.
-        // FILL covers with correct framing (no shrink-band, no 2× over-zoom)
-        // and FIT letterboxes correctly, at every rotation.
-        if (lp.width != h || lp.height != w) {
-          lp.width = h
-          lp.height = w
-          playerView.layoutParams = lp
-        }
-        playerView.translationX = (w - h) / 2f
-        playerView.translationY = (h - w) / 2f
+        // Use FrameLayout's center gravity instead of mixing oversize layout
+        // bounds with translations. The latter offset the fitted content on
+        // several OEM TextureView implementations (visible as a bottom-only
+        // strip); centering the transposed bounds keeps the rotated frame on
+        // the host center while preserving FIT/FILL sizing.
+        lp.width = h
+        lp.height = w
+        lp.gravity = Gravity.CENTER
+        playerView.layoutParams = lp
+        playerView.translationX = 0f
+        playerView.translationY = 0f
         playerView.scaleX = 1f
         playerView.scaleY = 1f
       } else {
-        if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT) {
+        if (lp.width != LayoutParams.MATCH_PARENT || lp.height != LayoutParams.MATCH_PARENT || lp.gravity != Gravity.CENTER) {
           lp.width = LayoutParams.MATCH_PARENT
           lp.height = LayoutParams.MATCH_PARENT
+          lp.gravity = Gravity.CENTER
           playerView.layoutParams = lp
         }
         playerView.translationX = 0f

@@ -273,6 +273,11 @@ async function playerApiUrl(
  * - otherwise → highest muxed MP4 (plays with sound; offline pool files).
  * Returns null when YouTube offers no direct URL for this video.
  */
+export function invalidateStreamUrl(videoId: string): void {
+  streamUrlCache.delete(`${videoId}:v`);
+  streamUrlCache.delete(`${videoId}:a`);
+}
+
 export async function resolveStreamUrl(videoId: string, audioOnly = false): Promise<string | null> {
   if (!videoId) return null;
   const key = `${videoId}:${audioOnly ? 'a' : 'v'}`;

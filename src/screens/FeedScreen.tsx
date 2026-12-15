@@ -17,7 +17,12 @@ import { useVideoPlayer, VideoView } from 'expo-video';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { TOPICS, useFeed, type FeedItem } from '../stores/feedStore';
 import { useSettings } from '../stores/settingsStore';
-import { resolveFeed, fetchTopic, resolveStreamUrl } from '../services/streamResolver';
+import {
+  resolveFeed,
+  fetchTopic,
+  resolveStreamUrl,
+  invalidateStreamUrl,
+} from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
 import { enterGhostMode } from '../hooks/useEngine';
 import { setPipOwner, getPipOwner } from '../hooks/useEngine';
@@ -149,6 +154,9 @@ export function FeedScreen() {
       for (const it of items.slice(0, 8)) {
         const vid = it.uri.match(/([\w-]{11})/)?.[1] ?? it.id;
         if (!vid) continue;
+        // A 403 means the previous signed URL was rejected/expired. Force a
+        // fresh player API resolution before updating the failed pool row.
+        if (st.lastDownloadError?.includes(`${vid}: HTTP 403`)) invalidateStreamUrl(vid);
         const url = await resolveStreamUrl(vid, false);
         if (url) {
           resolveOk++;

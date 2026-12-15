@@ -248,10 +248,7 @@ export const btPlayer = {
     emitter.addListener('onShareText', cb),
   onVideoState: (
     cb: (e: {
-      type: 'state' | 'error' | 'videoSize';
-      rotationDegrees?: number;
-      width?: number;
-      height?: number;
+      type: 'state' | 'error';
       positionMs?: number;
       durationMs?: number;
       isPlaying?: boolean;
