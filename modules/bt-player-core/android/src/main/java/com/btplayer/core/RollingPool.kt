@@ -253,7 +253,8 @@ object RollingPool {
       // claimNext never keeps hitting dead entries ahead of fresh candidates.
       try {
         db.execSQL(
-          "DELETE FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts>=$MAX_ATTEMPTS AND is_pinned=0"
+          "DELETE FROM rolling_feed_pool WHERE status='$STATUS_QUEUED' AND attempts>=$MAX_ATTEMPTS AND is_pinned=0",
+          emptyArray()
         )
       } catch (_: Throwable) {
       }
