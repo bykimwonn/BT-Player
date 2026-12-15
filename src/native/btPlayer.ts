@@ -80,6 +80,7 @@ export const btPlayer = {
     const value = Number(raw);
     BtPlayerCore.dspSetKnob(name, Number.isFinite(value) ? value : 0);
   },
+  dspSetAutoLevelDb: (db: number) => BtPlayerCore.dspSetAutoLevelDb(db),
   dspSetNightCinema: (enabled: boolean) => BtPlayerCore.dspSetNightCinema(enabled),
   dspSetSpeakerSafe: (active: boolean) => BtPlayerCore.dspSetSpeakerSafe(active),
   dspSetLimiter: (thresholdDb: number, attackMs: number, releaseMs: number) =>

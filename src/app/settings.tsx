@@ -120,12 +120,36 @@ export default function SettingsScreen() {
           <Row label="Default sleep timer" hint="0 = off">
             <Stepper value={s.defaultSleepMinutes} onChange={(v) => s.set('defaultSleepMinutes', v)} suffix="m" step={5} min={0} max={180} />
           </Row>
+          <Row label="Automatic ear protection" hint="After 45 min at 80%+ app volume, warn; after 60 min, lower by 10%">
+            <Switch value={s.hearingProtectionEnabled} onValueChange={(v) => s.set('hearingProtectionEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.hearingProtectionEnabled && <Row label="Automatically reduce volume" hint="Gradual 10% reductions, at most four per listening run">
+            <Switch value={s.hearingAutoReduceEnabled} onValueChange={(v) => s.set('hearingAutoReduceEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>}
+          <Row label="High-volume listening this week" hint={`${Math.round(s.hearingExposureMinutes)} tracked minutes at 80%+ app volume; not a dB dose measurement`}>
+            <Text style={styles.stepValue}>Info</Text>
+          </Row>
+          <Row label="Ear protection ceiling" hint="Software cap for app volume only; not a calibrated dB safety guarantee">
+            <Switch value={s.hearingProtectionEnabled} onValueChange={(v) => s.set('hearingProtectionEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.hearingProtectionEnabled && <Row label="Maximum app volume" hint="Caps BT Player volume; device buttons and headset controls may differ">
+            <Stepper value={s.hearingProtectionLimitPercent} onChange={(v) => s.set('hearingProtectionLimitPercent', v)} suffix="%" step={5} min={40} max={100} />
+          </Row>}
+          <Row label="Automatic loudness" hint="Levels loud tracks down gently; does not boost quiet tracks">
+            <Switch value={s.autoLoudnessEnabled} onValueChange={(v) => s.set('autoLoudnessEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          <Row label="Automatic EQ" hint="Subtle live correction layered over the selected EQ preset">
+            <Switch value={s.autoEqEnabled} onValueChange={(v) => s.set('autoEqEnabled', v)} trackColor={{ true: colors.accent, false: colors.surfaceRaised }} thumbColor={colors.text} />
+          </Row>
+          {s.autoEqEnabled && <Row label="Auto EQ strength">
+            <Stepper value={s.autoEqStrength} onChange={(v) => s.set('autoEqStrength', v)} suffix="%" step={10} min={0} max={100} />
+          </Row>}
           <Row label="Volume" hint="100–150% uses the LoudnessEnhancer stage">
             <Stepper
               value={s.volumePercent}
               onChange={(v) => {
                 s.set('volumePercent', v);
-                btPlayer.setVolume(v);
+                btPlayer.setVolume(Math.min(v, s.hearingProtectionEnabled ? s.hearingProtectionLimitPercent : 150));
               }}
               suffix="%"
               step={5}

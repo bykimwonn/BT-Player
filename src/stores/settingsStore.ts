@@ -27,6 +27,16 @@ export type SettingsState = {
   gaplessEnabled: boolean;
   defaultSleepMinutes: number; // 0 = off
   volumePercent: number; // 0–150
+  /** App-managed ceiling only; not a calibrated acoustic dB limit. */
+  hearingProtectionEnabled: boolean;
+  hearingProtectionLimitPercent: number; // 40–100
+  autoLoudnessEnabled: boolean;
+  autoEqEnabled: boolean;
+  autoEqStrength: number; // 0–100
+  hearingAutoReduceEnabled: boolean;
+  hearingExposureMinutes: number;
+  hearingExposureWeekStart: number;
+  hearingLastWarningAt: number;
   // library / gatekeeper
   minDurationSec: number; // default 30
   excludeWhatsApp: boolean;
@@ -129,6 +139,15 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       gaplessEnabled: true,
       defaultSleepMinutes: 0,
       volumePercent: 80,
+      hearingProtectionEnabled: true,
+      hearingProtectionLimitPercent: 100,
+      autoLoudnessEnabled: true,
+      autoEqEnabled: true,
+      autoEqStrength: 55,
+      hearingAutoReduceEnabled: true,
+      hearingExposureMinutes: 0,
+      hearingExposureWeekStart: 0,
+      hearingLastWarningAt: 0,
 
       minDurationSec: 30,
       excludeWhatsApp: true,

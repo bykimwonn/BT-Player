@@ -197,6 +197,10 @@ class BtPlayerCoreModule : Module() {
         Log.w("BtPlayerCore", "dspSetKnob($name) failed", t)
       }
     }
+    Function("dspSetAutoLevelDb") { db: Double ->
+      try { DspEngine.getOrCreate(context).setAutoLevelDb(db.toFloat()) }
+      catch (t: Throwable) { Log.w("BtPlayerCore", "dspSetAutoLevelDb failed", t) }
+    }
     Function("dspSetNightCinema") { enabled: Boolean ->
       try {
         DspEngine.getOrCreate(context).setNightCinema(enabled)
