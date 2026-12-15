@@ -2,7 +2,7 @@ name: Android Release
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, arena/619fd310-bt-player]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -50,6 +50,17 @@ jobs:
 
       - name: Generate native project (prebuild)
         run: npx expo prebuild --platform android --no-install
+
+      - name: Verify generated native module source
+        run: |
+          echo "--- compiled service queue implementation ---"
+          nl -ba modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt | sed -n '65,80p;315,345p'
+          if grep -nF 'p.mediaItems' modules/bt-player-core/android/src/main/java/com/btplayer/core/BTPlaybackService.kt; then
+            echo "Unexpected Player.mediaItems access remains"
+            exit 1
+          fi
+          echo "--- autolinking source path ---"
+          grep -n 'bt-player-core' android/settings.gradle android/build/generated/autolinking/src/main/java/com/facebook/react/ReactNativeApplicationEntryPoint.java 2>/dev/null || true
 
       - name: Configure release signing
         env:

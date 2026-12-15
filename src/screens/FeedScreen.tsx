@@ -134,13 +134,30 @@ export function FeedScreen() {
     let refillTopic = '—';
     try {
       const st = JSON.parse((await btPlayer.poolStatus()) || '{}') as PoolStats;
-      if ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0) return;
-      if ((st.ready ?? 0) >= (st.target ?? 3000)) return;
+      const failed403Id = st.lastDownloadError?.match(/^([\w-]{11}): HTTP 403$/)?.[1];
+      // Do not let a stale/exhausted queue row block recovery: signed stream
+      // URLs can be rejected before their nominal cache lifetime expires.
+      if (!failed403Id && ((st.queued ?? 0) > 0 || (st.downloading ?? 0) > 0)) return;
+      if ((st.ready ?? 0) >= (st.target ?? 3000) && !failed403Id) return;
       const chips = [...TOPICS, ...customTopics];
       const t = chips[topicCycleRef.current % chips.length];
       refillTopic = t;
       topicCycleRef.current++;
       const items = await fetchTopic(t);
+      // Search ordering/topics vary. Always retry the exact failed video instead
+      // of hoping it reappears among the first eight results.
+      if (failed403Id) {
+        const failedIndex = items.findIndex((item) => item.id === failed403Id || item.uri.includes(failed403Id));
+        if (failedIndex >= 0) items.unshift(...items.splice(failedIndex, 1));
+        else items.unshift({
+          id: failed403Id,
+          uri: `https://www.youtube.com/watch?v=${failed403Id}`,
+          title: failed403Id,
+          creator: 'YouTube',
+          topic: t,
+          durationMs: 0,
+        });
+      }
       let resolveOk = 0;
       let resolveFail = 0;
       const cands: {
@@ -338,7 +355,7 @@ export function FeedScreen() {
               {pool?.ready ?? 0}/{pool?.target ?? 3000} READY · Q{pool?.queued ?? 0} · DL
               {pool?.downloading ?? 0}
             </Text>
-            <Text style={styles.diagLine} numberOfLines={1}>
+            <Text style={styles.diagLine} numberOfLines={2}>
               {pool?.lastRefillAt
                 ? `LAST REFILL ${new Date(pool.lastRefillAt).toLocaleTimeString([], {
                     hour: '2-digit',

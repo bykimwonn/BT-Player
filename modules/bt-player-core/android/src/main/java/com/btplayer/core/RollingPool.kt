@@ -715,6 +715,10 @@ object RollingPool {
         "video_id=?",
         arrayOf(videoId)
       )
+      val lastError = prefs.getString("lastDownloadError", "") ?: ""
+      if (lastError.startsWith("$videoId:")) {
+        prefs.edit().remove("lastDownloadError").apply()
+      }
     } catch (t: Throwable) {
       Log.w(TAG, "finalizeRow failed", t)
     }
