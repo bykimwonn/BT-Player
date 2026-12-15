@@ -248,10 +248,23 @@ jobs:
             exit 0
           fi
           LOG="$RUNNER_TEMP/gradle.log"
+          if [ ! -f "$LOG" ]; then
+            echo "::error title=Build diagnostics::Gradle log was not created"
+            exit 1
+          fi
+          tail -n 180 "$LOG"
+          SUMMARY=$(grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find)' "$LOG" | tail -n 35 | tr '\n' '|' | tail -c 5000)
+          if [ -n "$SUMMARY" ]; then
+            echo "::error title=Gradle build failure::$SUMMARY"
+          else
+            echo "::error title=Gradle build failure::$(tail -n 60 "$LOG" | tr '\n' '|' | tail -c 5000)"
+          fi
           {
             echo "### Build diagnostics"
+            echo '```text'
+            tail -n 180 "$LOG"
             echo '```'
-            echo "diagnostics collection done"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish APK to release-apk branch
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
