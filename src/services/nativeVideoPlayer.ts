@@ -20,6 +20,7 @@ export type TheaterVideoPlayer = {
   currentTime: number;
   readonly duration: number;
   playbackRate: number;
+  readonly videoSize: { width: number; height: number; rotationDegrees: number; pixelRatio: number };
   release(): void;
 };
 
@@ -35,6 +36,7 @@ export function createTheaterPlayer(
 ): TheaterVideoPlayer {
   const handlers = new Map<string, Set<Handler>>();
   let state = { positionMs: 0, durationMs: 0, isPlaying: false, ended: false };
+  let currentVideoSize = { width: 0, height: 0, rotationDegrees: 0, pixelRatio: 1 };
   let currentRate = rate;
   let closed = false;
 
@@ -64,6 +66,21 @@ export function createTheaterPlayer(
       isPlaying: !!e.isPlaying,
       ended: !!e.ended,
     };
+    const nextVideoSize = {
+      width: Math.max(0, e.videoWidth ?? 0),
+      height: Math.max(0, e.videoHeight ?? 0),
+      rotationDegrees: ((e.videoRotationDegrees ?? 0) % 360 + 360) % 360,
+      pixelRatio: Number.isFinite(e.pixelWidthHeightRatio) && (e.pixelWidthHeightRatio ?? 0) > 0 ? e.pixelWidthHeightRatio! : 1,
+    };
+    if (
+      nextVideoSize.width !== currentVideoSize.width ||
+      nextVideoSize.height !== currentVideoSize.height ||
+      nextVideoSize.rotationDegrees !== currentVideoSize.rotationDegrees ||
+      nextVideoSize.pixelRatio !== currentVideoSize.pixelRatio
+    ) {
+      currentVideoSize = nextVideoSize;
+      emit('videoSizeChange', currentVideoSize);
+    }
     emit('timeUpdate', { currentTime: state.positionMs / 1000 });
     if (prevPlaying !== state.isPlaying) {
       emit('playingChange', { isPlaying: state.isPlaying });
@@ -119,6 +136,9 @@ export function createTheaterPlayer(
     set playbackRate(next: number) {
       currentRate = next;
       void btPlayer.videoSetRate(next);
+    },
+    get videoSize() {
+      return currentVideoSize;
     },
     release() {
       if (closed) return;

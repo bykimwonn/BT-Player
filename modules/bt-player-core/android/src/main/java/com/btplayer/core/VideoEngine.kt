@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
@@ -45,6 +46,7 @@ object VideoEngine {
       override fun onIsPlayingChanged(isPlaying: Boolean) = emitState()
       override fun onPlaybackStateChanged(state: Int) = emitState()
       override fun onTracksChanged(tracks: Tracks) = emitState()
+      override fun onVideoSizeChanged(videoSize: VideoSize) = emitState()
       override fun onPlayerError(error: PlaybackException) {
         listener?.invoke(
           mapOf(
@@ -74,7 +76,11 @@ object VideoEngine {
         "positionMs" to p.currentPosition,
         "durationMs" to p.duration.coerceAtLeast(0L),
         "isPlaying" to p.isPlaying,
-        "ended" to (p.playbackState == Player.STATE_ENDED)
+        "ended" to (p.playbackState == Player.STATE_ENDED),
+        "videoWidth" to p.videoSize.width,
+        "videoHeight" to p.videoSize.height,
+        "videoRotationDegrees" to p.videoSize.unappliedRotationDegrees,
+        "pixelWidthHeightRatio" to p.videoSize.pixelWidthHeightRatio
       )
     )
   }

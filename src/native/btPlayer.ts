@@ -254,6 +254,10 @@ export const btPlayer = {
       durationMs?: number;
       isPlaying?: boolean;
       ended?: boolean;
+      videoWidth?: number;
+      videoHeight?: number;
+      videoRotationDegrees?: number;
+      pixelWidthHeightRatio?: number;
       message?: string;
       code?: string;
     }) => void

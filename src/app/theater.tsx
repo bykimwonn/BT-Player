@@ -7,6 +7,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import * as ScreenOrientation from 'expo-screen-orientation';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -66,6 +67,8 @@ export default function TheaterScreen() {
   const [rate, setRate] = useState(speed);
   const [contentFit, setContentFit] = useState<'contain' | 'cover'>(pinchMode === 'fill' ? 'cover' : 'contain');
   const [rotation, setRotation] = useState(0);
+  const [videoSize, setVideoSize] = useState({ width: 0, height: 0, rotationDegrees: 0, pixelRatio: 1 });
+  const lastAutoOrientation = useRef<'portrait' | 'landscape' | null>(null);
   const [brightnessDelta, setBrightnessDelta] = useState<number | null>(null);
   const [volumeShown, setVolumeShown] = useState<number | null>(null);
   const [scrubShown, setScrubShown] = useState<number | null>(null);
@@ -165,6 +168,44 @@ export default function TheaterScreen() {
     ];
     return () => subs.forEach((s) => s.remove());
   }, [player, queue, startIndex]);
+
+  useEffect(() => {
+    const sizeSub = player.addListener('videoSizeChange', (size) => {
+      setVideoSize({
+        width: Number(size.width) || 0,
+        height: Number(size.height) || 0,
+        rotationDegrees: Number(size.rotationDegrees) || 0,
+        pixelRatio: Number(size.pixelRatio) > 0 ? Number(size.pixelRatio) : 1,
+      });
+    });
+    const size = player.videoSize;
+    setVideoSize(size);
+    return () => sizeSub.remove();
+  }, [player]);
+
+  // Local/streamed media dimensions plus container rotation determine the
+  // display orientation. Lock the fullscreen Theater activity to that shape
+  // so FIT letterboxing uses the actual landscape/portrait viewport.
+  useEffect(() => {
+    if (videoSize.width <= 0 || videoSize.height <= 0) return;
+    const totalRotation = (videoSize.rotationDegrees + rotation + 360) % 360;
+    const transposed = totalRotation === 90 || totalRotation === 270;
+    const displayWidth = (transposed ? videoSize.height : videoSize.width) * videoSize.pixelRatio;
+    const displayHeight = transposed ? videoSize.width : videoSize.height;
+    const next = displayWidth > displayHeight ? 'landscape' : 'portrait';
+    if (lastAutoOrientation.current === next) return;
+    lastAutoOrientation.current = next;
+    void ScreenOrientation.lockAsync(
+      next === 'landscape'
+        ? ScreenOrientation.OrientationLock.LANDSCAPE
+        : ScreenOrientation.OrientationLock.PORTRAIT
+    ).catch((error) => console.warn('[Theater] orientation lock failed', error));
+  }, [videoSize, rotation]);
+
+  useEffect(() => () => {
+    lastAutoOrientation.current = null;
+    void ScreenOrientation.unlockAsync().catch(() => {});
+  }, []);
 
   useEffect(() => {
     player.playbackRate = rate;
