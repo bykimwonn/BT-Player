@@ -253,7 +253,7 @@ jobs:
             exit 1
           fi
           tail -n 180 "$LOG"
-          SUMMARY=$(grep -E '(^e: |^w: |FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find)' "$LOG" | tail -n 35 | tr '\n' '|' | tail -c 5000)
+          SUMMARY=$(grep -E '(^e: |e: file://|FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find|Unresolved reference|^> Task .* FAILED)' "$LOG" | tail -n 50 | tr '\n' '|' | tail -c 5000)
           if [ -n "$SUMMARY" ]; then
             echo "::error title=Gradle build failure::$SUMMARY"
           else
