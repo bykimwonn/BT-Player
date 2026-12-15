@@ -303,5 +303,5 @@ jobs:
       - name: Publish APK artifact link
         if: steps.upload_apk.outcome == 'success'
         env:
-          APK_ARTIFACT_URL: ${{ steps.upload_apk.outputs.artifact-url }}
+          APK_ARTIFACT_URL: ${{ steps.upload_apk.outputs['artifact-url'] }}
         run: echo "APK artifact: $APK_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
