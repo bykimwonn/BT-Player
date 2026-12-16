@@ -104,7 +104,8 @@ jobs:
           set_prop org.gradle.parallel false
           set_prop kotlin.compiler.execution.strategy in-process
           set_prop android.enableMinifyInReleaseBuilds false
-          set_prop reactNativeArchitectures arm64-v8a
+          # Package both common ARM ABIs so the APK also installs on 32-bit Android devices.
+          set_prop reactNativeArchitectures "armeabi-v7a,arm64-v8a"
           echo "--- gradle.properties ---"
           cat gradle.properties
 
