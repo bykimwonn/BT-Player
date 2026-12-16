@@ -301,8 +301,28 @@ jobs:
           retention-days: 14
 
       - name: Publish APK artifact link
-        if: steps.upload_apk.outcome == 'success'
+        if: always() && steps.upload_apk.outcome == 'success'
         env:
           APK_ARTIFACT_URL: ${{ steps.upload_apk.outputs['artifact-url'] }}
         run: |
           echo "APK artifact: $APK_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish direct APK download
+        if: always() && steps.release_apk_build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          short_sha="${SOURCE_SHA:0:12}"
+          tag="bt-player-apk-${short_sha}"
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            gh release create "$tag" "$apk" \
+              --target "$SOURCE_SHA" \
+              --prerelease \
+              --title "BT Player APK ${short_sha}" \
+              --notes "Installable APK built from commit ${SOURCE_SHA}."
+          fi
+          echo "Direct APK download: https://${GITHUB_REPOSITORY}/releases/download/${tag}/app-release.apk" >> "$GITHUB_STEP_SUMMARY"
