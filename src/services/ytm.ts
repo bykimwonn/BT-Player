@@ -39,36 +39,8 @@ function parseDurationMs(value: unknown): number {
   return parts.reduce((total, part) => total * 60 + part, 0) * 1000;
 }
 
-/**
- * InnerTube's browse endpoint returns structured playlist renderers even when
- * YouTube's public HTML page is a consent/JS shell. Cookies are attached by
- * the native webPost bridge for private-but-authorized sessions.
- */
-async function fetchInnerTubePlaylist(listId: string): Promise<FetchedPlaylist | null> {
-  const body = JSON.stringify({
-    context: {
-      client: {
-        clientName: 'WEB',
-        clientVersion: '2.20241202.07.00',
-        hl: 'en',
-        gl: 'US',
-      },
-    },
-    browseId: `VL${listId}`,
-  });
-  const response = await btPlayer.webPost(
-    `https://www.youtube.com/youtubei/v1/browse?key=${YT_WEB_KEY}&prettyPrint=false`,
-    body
-  );
-  if (!response) return null;
-
-  let root: unknown;
-  try {
-    root = JSON.parse(response);
-  } catch {
-    return null;
-  }
-
+/** Parse both regular YouTube and YouTube Music playlist renderer variants. */
+function parsePlaylistPayload(root: unknown, listId: string): FetchedPlaylist | null {
   const entries: YtmEntry[] = [];
   const seen = new Set<string>();
   let title = '';
@@ -78,70 +50,92 @@ async function fetchInnerTubePlaylist(listId: string): Promise<FetchedPlaylist |
     const songTitle = rendererText(titleValue).trim();
     if (!songTitle) return;
     seen.add(videoId);
-    entries.push({
-      videoId,
-      title: songTitle,
-      artist: rendererText(artistValue).trim() || 'Unknown Artist',
-      durationMs: parseDurationMs(durationValue),
-    });
+    entries.push({ videoId, title: songTitle, artist: rendererText(artistValue).trim() || 'Unknown Artist', durationMs: parseDurationMs(durationValue) });
   };
   const visit = (node: unknown, depth = 0): void => {
-    if (depth > 40 || !node || typeof node !== 'object') return;
-    if (Array.isArray(node)) {
-      for (const child of node) visit(child, depth + 1);
-      return;
-    }
+    if (depth > 48 || !node || typeof node !== 'object') return;
+    if (Array.isArray(node)) { for (const child of node) visit(child, depth + 1); return; }
     const obj = node as Record<string, unknown>;
-    const playlistHeader =
-      (obj.playlistHeaderRenderer as Record<string, unknown> | undefined) ??
-      (obj.musicResponsiveHeaderRenderer as Record<string, unknown> | undefined) ??
-      (obj.immersivePlaylistHeaderRenderer as Record<string, unknown> | undefined);
-    if (playlistHeader && !title) {
-      title = rendererText(playlistHeader.title ?? playlistHeader.straplineText);
-    }
+    const header = (obj.playlistHeaderRenderer ?? obj.musicResponsiveHeaderRenderer ?? obj.immersivePlaylistHeaderRenderer) as Record<string, unknown> | undefined;
+    if (header && !title) title = rendererText(header.title ?? header.straplineText);
     const thumbnail = obj.thumbnail as Record<string, unknown> | undefined;
     const thumbnails = thumbnail?.thumbnails;
     if (!coverUrl && Array.isArray(thumbnails)) {
       const last = thumbnails[thumbnails.length - 1] as Record<string, unknown> | undefined;
       if (typeof last?.url === 'string') coverUrl = last.url;
     }
-
-    const standardRenderer =
-      (obj.playlistVideoRenderer as Record<string, unknown> | undefined) ??
-      (obj.playlistPanelVideoRenderer as Record<string, unknown> | undefined);
-    if (standardRenderer) {
-      add(
-        standardRenderer.videoId,
-        standardRenderer.title,
-        standardRenderer.longBylineText ?? standardRenderer.shortBylineText,
-        standardRenderer.lengthText
-      );
-    }
-
-    const musicRenderer = obj.musicResponsiveListItemRenderer as Record<string, unknown> | undefined;
-    if (musicRenderer) {
-      const itemData = musicRenderer.playlistItemData as Record<string, unknown> | undefined;
-      const columns = musicRenderer.flexColumns as unknown[] | undefined;
-      const firstColumn = columns?.[0] as Record<string, unknown> | undefined;
-      const secondColumn = columns?.[1] as Record<string, unknown> | undefined;
-      const firstRenderer = firstColumn?.musicResponsiveListItemFlexColumnRenderer as Record<string, unknown> | undefined;
-      const secondRenderer = secondColumn?.musicResponsiveListItemFlexColumnRenderer as Record<string, unknown> | undefined;
-      const fixedColumns = musicRenderer.fixedColumns as unknown[] | undefined;
-      const durationColumn = fixedColumns?.[0] as Record<string, unknown> | undefined;
-      const durationRenderer = durationColumn?.musicResponsiveListItemFixedColumnRenderer as Record<string, unknown> | undefined;
-      add(
-        itemData?.videoId,
-        firstRenderer?.text,
-        secondRenderer?.text,
-        durationRenderer?.text
-      );
+    const standard = (obj.playlistVideoRenderer ?? obj.playlistPanelVideoRenderer) as Record<string, unknown> | undefined;
+    if (standard) add(standard.videoId, standard.title, standard.longBylineText ?? standard.shortBylineText, standard.lengthText);
+    const music = obj.musicResponsiveListItemRenderer as Record<string, unknown> | undefined;
+    if (music) {
+      const item = music.playlistItemData as Record<string, unknown> | undefined;
+      const columns = music.flexColumns as unknown[] | undefined;
+      const first = (columns?.[0] as Record<string, unknown> | undefined)?.musicResponsiveListItemFlexColumnRenderer as Record<string, unknown> | undefined;
+      const second = (columns?.[1] as Record<string, unknown> | undefined)?.musicResponsiveListItemFlexColumnRenderer as Record<string, unknown> | undefined;
+      const fixed = music.fixedColumns as unknown[] | undefined;
+      const duration = (fixed?.[0] as Record<string, unknown> | undefined)?.musicResponsiveListItemFixedColumnRenderer as Record<string, unknown> | undefined;
+      add(item?.videoId, first?.text, second?.text, duration?.text);
     }
     for (const value of Object.values(obj)) visit(value, depth + 1);
   };
   visit(root);
-  return entries.length > 0
-    ? { title: title || `Playlist ${listId.slice(0, 8)}`, coverUrl, entries }
-    : null;
+  return entries.length ? { title: title || `Playlist ${listId.slice(0, 8)}`, coverUrl, entries } : null;
+}
+
+function parseJsonResponse(response: string, listId: string): FetchedPlaylist | null {
+  if (!response) return null;
+  try { return parsePlaylistPayload(JSON.parse(response), listId); } catch { return null; }
+}
+
+/** Parse YouTube's embedded ytInitialData JSON without relying on HTML row regexes. */
+function parseInitialData(html: string, listId: string): FetchedPlaylist | null {
+  let from = 0;
+  while (from < html.length) {
+    const marker = html.indexOf('ytInitialData', from);
+    if (marker < 0) return null;
+    const start = html.indexOf('{', marker);
+    if (start < 0) return null;
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < html.length; i++) {
+      const c = html[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (c === '\\') escaped = true;
+        else if (c === '"') inString = false;
+      } else if (c === '"') inString = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        const parsed = parseJsonResponse(html.slice(start, i + 1), listId);
+        if (parsed) return parsed;
+        from = i + 1;
+        break;
+      }
+    }
+    if (from <= marker) from = marker + 13;
+  }
+  return null;
+}
+
+/**
+ * InnerTube browse handles saved playlists. RD radio/mix IDs are dynamic, so
+ * also ask `next` for the generated mix before falling back to page HTML.
+ */
+async function fetchInnerTubePlaylist(listId: string): Promise<FetchedPlaylist | null> {
+  const context = { client: { clientName: 'WEB', clientVersion: '2.20241202.07.00', hl: 'en', gl: 'US' } };
+  const browse = await btPlayer.webPost(
+    `https://www.youtube.com/youtubei/v1/browse?key=${YT_WEB_KEY}&prettyPrint=false`,
+    JSON.stringify({ context, browseId: `VL${listId}` })
+  );
+  const result = parseJsonResponse(browse, listId);
+  if (result) return result;
+  if (/^RD/i.test(listId)) {
+    const next = await btPlayer.webPost(
+      `https://www.youtube.com/youtubei/v1/next?key=${YT_WEB_KEY}&prettyPrint=false`,
+      JSON.stringify({ context, playlistId: listId })
+    );
+    return parseJsonResponse(next, listId);
+  }
+  return null;
 }
 
 /**
@@ -157,13 +151,17 @@ export async function fetchPlaylist(listId: string): Promise<FetchedPlaylist> {
     /* fall back to the signed-in HTML page below */
   }
 
-  const hosts = ['https://www.youtube.com', 'https://music.youtube.com'];
+  const hosts = /^RD/i.test(listId)
+    ? ['https://music.youtube.com', 'https://www.youtube.com']
+    : ['https://www.youtube.com', 'https://music.youtube.com'];
   for (const host of hosts) {
     try {
       // Cookie-attached native GET — syncs as the signed-in YTM user when a
       // session exists, falls back to a plain anonymous page otherwise.
       const html = await btPlayer.webFetch(`${host}/playlist?list=${encodeURIComponent(listId)}`);
       if (!html) continue;
+      const initialData = parseInitialData(html, listId);
+      if (initialData) return initialData;
       const rawTitle = html.match(/<title>([^<]+)<\/title>/)?.[1] ?? '';
       const title = rawTitle
         .replace(/\s*[-|]\s*YouTube Music\s*$/i, '')
