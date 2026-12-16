@@ -12,8 +12,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
-  FadeIn,
-  FadeOut,
   runOnJS,
   useAnimatedStyle,
   useSharedValue,
@@ -37,6 +35,7 @@ import { colors, fonts, radius } from '../theme';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const HUD_HIDE_MS = 2500;
+const WAVEFORM = Array.from({ length: 56 }, (_, i) => 7 + ((i * 17 + i * i * 3) % 31));
 let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
@@ -64,10 +63,11 @@ export default function TheaterScreen() {
   const [positionSec, setPositionSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [rate, setRate] = useState(speed);
+  const [playing, setPlaying] = useState(true);
+  const [brightnessLevel, setBrightnessLevel] = useState(0.72);
+  const [volumeLevel, setVolumeLevel] = useState(0.8);
   const [contentFit, setContentFit] = useState<'contain' | 'cover' | 'original'>(pinchMode === 'fill' ? 'cover' : 'contain');
   const [rotation, setRotation] = useState(0);
-  const [brightnessDelta, setBrightnessDelta] = useState<number | null>(null);
-  const [volumeShown, setVolumeShown] = useState<number | null>(null);
   const [scrubShown, setScrubShown] = useState<number | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
   const [subtitleSync, setSubtitleSync] = useState(useSettings.getState().subtitleSyncSec);
@@ -145,6 +145,7 @@ export default function TheaterScreen() {
   // — player events —
   useEffect(() => {
     const subs = [
+      player.addListener('playingChange', ({ isPlaying }) => setPlaying(!!isPlaying)),
       player.addListener('timeUpdate', (e) => {
         setPositionSec(e.currentTime);
         const d = player.duration;
@@ -383,14 +384,16 @@ export default function TheaterScreen() {
   useEffect(() => {
     void Brightness.getBrightnessAsync().then((b) => {
       brightnessBase.value = b;
+      setBrightnessLevel(b);
     });
     void btPlayer.getVolume().then((v) => {
       volumeBase.value = v / 100;
+      setVolumeLevel(v / 100);
     });
   }, [brightnessBase, volumeBase]);
 
-  const showBrightness = (v: number) => setBrightnessDelta(v);
-  const showVolume = (v: number) => setVolumeShown(v);
+  const showBrightness = (v: number) => setBrightnessLevel(v);
+  const showVolume = (v: number) => setVolumeLevel(v / 100);
   const showScrub = (v: number | null) => setScrubShown(v);
   const setHudJs = (v: boolean) => setHud(v);
 
@@ -460,11 +463,9 @@ export default function TheaterScreen() {
     } catch {
       /* permission-less activity brightness is best effort */
     }
-    setBrightnessDelta(null);
   };
   const applyVolume = async (v: number) => {
     btPlayer.setVolume(Math.max(0, Math.min(150, v)));
-    setVolumeShown(null);
   };
   const applyScrub = (_: number | null) => {
     if (scrubTarget.value != null) player.currentTime = scrubTarget.value;
@@ -544,193 +545,216 @@ export default function TheaterScreen() {
     );
   }
 
+  const progress = durationSec > 0 ? Math.max(0, Math.min(1, positionSec / durationSec)) : 0;
+
   return (
     <View style={styles.root}>
       <StatusBar hidden />
-      <GestureDetector gesture={composed}>
-        <View style={StyleSheet.absoluteFill}>
-          <Animated.View style={[StyleSheet.absoluteFill, zoomStyle]}>
-            <BtVideoView
-              active
-              style={StyleSheet.absoluteFill}
-              contentFit={contentFit}
-              rotation={rotation}
-            />
+      <SafeAreaView edges={['top', 'bottom']} style={styles.page}>
+        <View style={styles.pageContent}>
+          <Animated.View
+            pointerEvents={hud ? 'box-none' : 'none'}
+            style={[styles.headerGroup, scrimStyle]}
+          >
+            <View style={styles.header}>
+            <Pressable style={styles.backButton} onPress={() => router.back()} hitSlop={10}>
+              <Ionicons name="chevron-back" size={23} color={colors.text} />
+            </Pressable>
+            <View style={styles.brandBlock}>
+              <Text style={styles.brandTitle}>BT PLAYER <Text style={styles.brandSlash}>{'//'}</Text></Text>
+              <Text style={styles.brandSubtitle}>GESTURE VIDEO THEATER &amp; GHOST MODE</Text>
+            </View>
+            <View style={styles.headerRight}>
+              <Pressable
+                style={styles.qualityBadge}
+                onPress={() => {
+                  const next = contentFit === 'contain' ? 'cover' : 'contain';
+                  setContentFit(next);
+                  setSetting('pinchMode', next === 'cover' ? 'fill' : 'fit');
+                }}
+              >
+                <Text style={styles.qualityText}>{contentFit.toUpperCase()}</Text>
+              </Pressable>
+              <Pressable style={styles.rotationBadge} onPress={() => setRotation((r) => (r + 90) % 360)}>
+                <Text style={styles.qualityText}>{rotation}°</Text>
+              </Pressable>
+              <Pressable style={styles.iconButton} onPress={() => void cycleAudioTrack()} hitSlop={10}>
+                <Ionicons name="musical-notes-outline" size={16} color={colors.text} />
+              </Pressable>
+              <Pressable style={styles.settingsButton} onPress={() => router.push('/settings')} hitSlop={10}>
+                <Ionicons name="settings-outline" size={18} color={colors.text} />
+              </Pressable>
+            </View>
+            </View>
+
+            <View style={styles.hintPill}>
+              <Text style={styles.hintText}>TAP → CONTROLS   ·   HOLD → 2.0× SPEED</Text>
+            </View>
           </Animated.View>
 
-          {activeCue ? (
-            <View style={styles.cueWrap} pointerEvents="none">
-              <Text style={styles.cue}>{activeCue.text}</Text>
-              {translateOn && cueTrans[activeCue.start] ? (
-                <Text style={styles.cueTranslated}>{cueTrans[activeCue.start]}</Text>
-              ) : null}
-            </View>
-          ) : null}
+          <GestureDetector gesture={composed}>
+            <View style={styles.videoStage}>
+              <Animated.View style={[styles.videoFrame, zoomStyle]}>
+                <BtVideoView
+                  active
+                  style={StyleSheet.absoluteFill}
+                  contentFit={contentFit}
+                  rotation={rotation}
+                />
+                <View style={styles.videoScrim} pointerEvents="none" />
 
-          {!activeCue && liveCaption ? (
-            <View style={styles.liveCaptionWrap} pointerEvents="none">
-              {liveCaption.translated ? (
-                <Text style={styles.liveCaptionMain}>{liveCaption.translated}</Text>
-              ) : null}
-              {liveCaption.translated && liveCaption.original ? (
-                <Text style={styles.liveCaptionSub}>{liveCaption.original}</Text>
-              ) : (
-                <Text style={styles.liveCaptionMain}>{liveCaption.original}</Text>
-              )}
-            </View>
-          ) : null}
+                <View style={[styles.levelPanel, styles.levelLeft]} pointerEvents="none">
+                  <Ionicons name="sunny-outline" size={15} color={colors.text} />
+                  <View style={styles.levelTrack}>
+                    <View style={[styles.levelFill, { height: `${brightnessLevel * 100}%` }]} />
+                  </View>
+                  <Text style={styles.levelLabel}>BRIGHTNESS</Text>
+                  <Text style={styles.levelValue}>{Math.round(brightnessLevel * 100)}%</Text>
+                </View>
+                <View style={[styles.levelPanel, styles.levelRight]} pointerEvents="none">
+                  <Ionicons name="volume-high-outline" size={15} color={colors.text} />
+                  <View style={styles.levelTrack}>
+                    <View style={[styles.levelFill, { height: `${Math.min(100, volumeLevel * 100)}%` }]} />
+                  </View>
+                  <Text style={styles.levelLabel}>VOLUME</Text>
+                  <Text style={styles.levelValue}>{Math.round(volumeLevel * 100)}%</Text>
+                </View>
 
-          {ghostActive ? (
-            <View style={styles.ghostBanner} pointerEvents="none">
-              <Ionicons name="headset" size={13} color={colors.cyan} />
-              <Text style={styles.ghostBannerText}>GHOST MODE — AUDIO ONLY</Text>
-            </View>
-          ) : null}
+                <View style={styles.centerControls}>
+                  <Pressable style={styles.skipButton} onPress={() => seekBy(-10)}>
+                    <Ionicons name="play-back" size={20} color={colors.text} />
+                    <Text style={styles.skipLabel}>10s</Text>
+                  </Pressable>
+                  <Pressable style={styles.playButton} onPress={togglePlay}>
+                    <Ionicons name={playing ? 'pause' : 'play'} size={30} color={colors.text} />
+                  </Pressable>
+                  <Pressable style={styles.skipButton} onPress={() => seekBy(10)}>
+                    <Ionicons name="play-forward" size={20} color={colors.text} />
+                    <Text style={styles.skipLabel}>10s</Text>
+                  </Pressable>
+                </View>
 
-          {brightnessDelta != null ? (
-            <View style={styles.edgeOverlay} pointerEvents="none">
-              <Ionicons name="sunny" size={18} color={colors.warn} />
-              <View style={styles.edgeTrack}>
-                <View style={[styles.edgeFill, { height: `${brightnessDelta * 100}%`, backgroundColor: colors.warn }]} />
-              </View>
-            </View>
-          ) : null}
-          {volumeShown != null ? (
-            <View style={[styles.edgeOverlay, styles.edgeRight]} pointerEvents="none">
-              <Ionicons name="volume-high" size={18} color={colors.cyan} />
-              <View style={styles.edgeTrack}>
-                <View style={[styles.edgeFill, { height: `${Math.min(100, volumeShown)}%`, backgroundColor: colors.cyan }]} />
-              </View>
-            </View>
-          ) : null}
-          {scrubShown != null ? (
-            <View style={styles.scrubOverlay} pointerEvents="none">
-              <Text style={styles.scrubText}>{fmtSec(scrubShown)}</Text>
-            </View>
-          ) : null}
-          {error ? (
-            <View style={styles.errorTag} pointerEvents="none">
-              <Text style={styles.errorText}>{error}</Text>
-            </View>
-          ) : null}
-          {bgNote ? (
-            <View style={styles.noteTag} pointerEvents="none">
-              <Ionicons name="musical-notes" size={13} color={colors.cyan} />
-              <Text style={styles.noteText}>{bgNote}</Text>
-            </View>
-          ) : null}
-        </View>
-      </GestureDetector>
+                <View style={styles.videoTimeBadge}>
+                  <Text style={styles.videoTimeText}>{fmtSec(positionSec)} / {fmtSec(durationSec)}</Text>
+                </View>
 
-      {/* HUD */}
-      <Animated.View
-        entering={FadeIn}
-        exiting={FadeOut}
-        pointerEvents={hud ? 'box-none' : 'none'}
-        style={[styles.hud, scrimStyle]}
-      >
-        <SafeAreaView edges={['top', 'bottom']} style={styles.hudInner}>
-          <View style={styles.hudTop}>
-            <Pressable style={styles.hudBtn} onPress={() => router.back()} hitSlop={10}>
-              <Ionicons name="chevron-back" size={22} color={colors.text} />
-            </Pressable>
-            <Text numberOfLines={1} style={styles.hudTitle}>
-              {item.title}
-            </Text>
-            <Pressable style={styles.hudBtn} onPress={() => void togglePip()} hitSlop={10}>
-              <Ionicons name="pie-chart-outline" size={18} color={colors.text} />
-            </Pressable>
-            <Pressable style={styles.hudBtn} onPress={() => void loadSubtitles()} hitSlop={10}>
-              <Ionicons name="documents-outline" size={18} color={colors.text} />
-            </Pressable>
-            <Pressable style={styles.hudBtn} onPress={() => void cycleAudioTrack()} hitSlop={10}>
-              <Ionicons name="musical-notes-outline" size={18} color={colors.text} />
-            </Pressable>
-            <Pressable style={styles.hudBtn} onPress={() => void playAsMusic()} hitSlop={10}>
-              <Ionicons
-                name="headset-outline"
-                size={18}
-                color={bgNote ? colors.cyan : colors.text}
-              />
-            </Pressable>
-            <Pressable style={styles.hudBtn} onPress={pickSpeed} hitSlop={10}>
-              <Text style={styles.speedText}>{rate.toFixed(2)}×</Text>
-            </Pressable>
-            <Pressable
-              style={styles.hudBtn}
-              hitSlop={10}
-              onPress={() => {
-                const next =
-                  contentFit === 'contain' ? 'cover' : contentFit === 'cover' ? 'original' : 'contain';
-                setContentFit(next);
-                if (next !== 'original') {
-                  setSetting('pinchMode', next === 'cover' ? 'fill' : 'fit');
-                }
-              }}
-            >
-              <Text style={styles.speedText}>
-                {contentFit === 'contain' ? 'FIT' : contentFit === 'cover' ? 'FILL' : '100%'}
-              </Text>
-            </Pressable>
-            <Pressable
-              style={styles.hudBtn}
-              hitSlop={10}
-              onPress={() => setRotation((r) => (r + 90) % 360)}
-            >
-              <Text style={styles.speedText}>{rotation}°</Text>
-            </Pressable>
-          </View>
+                {activeCue ? (
+                  <View style={styles.cueWrap} pointerEvents="none">
+                    <Text style={styles.cue}>{activeCue.text}</Text>
+                    {translateOn && cueTrans[activeCue.start] ? (
+                      <Text style={styles.cueTranslated}>{cueTrans[activeCue.start]}</Text>
+                    ) : null}
+                  </View>
+                ) : null}
+                {!activeCue && liveCaption ? (
+                  <View style={styles.liveCaptionWrap} pointerEvents="none">
+                    {liveCaption.translated ? <Text style={styles.liveCaptionMain}>{liveCaption.translated}</Text> : null}
+                    {liveCaption.translated && liveCaption.original
+                      ? <Text style={styles.liveCaptionSub}>{liveCaption.original}</Text>
+                      : <Text style={styles.liveCaptionMain}>{liveCaption.original}</Text>}
+                  </View>
+                ) : null}
+              </Animated.View>
+            </View>
+          </GestureDetector>
 
-          <View style={styles.hudBottom}>
-            <View style={styles.timelineRow}>
-              <Text style={styles.time}>{fmtSec(positionSec)}</Text>
-              <View style={styles.timelineTrack}>
+          <Animated.View
+            pointerEvents={hud ? 'box-none' : 'none'}
+            style={[styles.footerGroup, scrimStyle]}
+          >
+          <View style={styles.audioVisual}>
+            <View style={styles.waveform}>
+              {WAVEFORM.map((bar, index) => (
                 <View
+                  key={index}
                   style={[
-                    styles.timelineFill,
-                    { width: `${durationSec > 0 ? (positionSec / durationSec) * 100 : 0}%` },
+                    styles.waveBar,
+                    { height: bar, backgroundColor: index / WAVEFORM.length <= progress ? colors.accent : 'rgba(255,255,255,0.18)' },
                   ]}
                 />
-              </View>
-              <Text style={styles.time}>{fmtSec(durationSec)}</Text>
+              ))}
             </View>
-
-            <View style={styles.actionsRow}>
-              <Pressable style={styles.actionBtn} onPress={() => adjustSync(-0.1)}>
-                <Text style={styles.actionText}>SYNC −0.1</Text>
+            <View style={styles.timelineTrack}>
+              <View style={[styles.timelineFill, { width: `${progress * 100}%` }]} />
+              <View style={[styles.timelineThumb, { left: `${progress * 100}%` }]} />
+            </View>
+            <View style={styles.trackMeta}>
+              <Text numberOfLines={1} style={styles.trackCurrent}>{fmtSec(positionSec)}  ·  {item.title.toUpperCase()}</Text>
+              <Text style={styles.trackDuration}>{fmtSec(durationSec)}</Text>
+            </View>
+            <View style={styles.subtitleTools}>
+              <Pressable style={styles.miniTool} onPress={() => adjustSync(-0.1)}>
+                <Text style={styles.miniToolText}>SYNC −</Text>
               </Pressable>
-              <Text style={styles.syncValue}>{subtitleSync > 0 ? `+${subtitleSync.toFixed(1)}` : subtitleSync.toFixed(1)}s</Text>
-              <Pressable style={styles.actionBtn} onPress={() => adjustSync(0.1)}>
-                <Text style={styles.actionText}>SYNC +0.1</Text>
+              <Text style={styles.syncReadout}>{subtitleSync.toFixed(1)}s</Text>
+              <Pressable style={styles.miniTool} onPress={() => adjustSync(0.1)}>
+                <Text style={styles.miniToolText}>SYNC +</Text>
               </Pressable>
-
-              <Pressable
-                style={[styles.actionBtn, translateOn && styles.actionBtnOn]}
-                onPress={() => setSetting('translateEnabled', !translateOn)}
-              >
-                <Text style={[styles.actionText, translateOn && { color: colors.accent }]}>
-                  TRANSLATE → EN
-                </Text>
-              </Pressable>
-
-              <View style={styles.actionSpacer} />
-
-              <Pressable
-                style={[styles.ghostAction, ghostActive && styles.ghostActionOn]}
-                onPress={doGhost}
-              >
-                <Ionicons name="headset-outline" size={15} color={ghostActive ? colors.bg : colors.cyan} />
-                <Text style={[styles.ghostActionText, ghostActive && { color: colors.bg }]}>
-                  {ghostActive ? 'RETURN TO VIDEO' : 'GHOST MODE'}
-                </Text>
+              <Pressable style={[styles.miniTool, translateOn && styles.miniToolOn]} onPress={() => setSetting('translateEnabled', !translateOn)}>
+                <Text style={[styles.miniToolText, translateOn && styles.miniToolTextOn]}>TRANSLATE → EN</Text>
               </Pressable>
             </View>
-            <Text style={styles.gestureHint}>
-              EDGES: BRIGHTNESS / VOLUME · DOUBLE-TAP: ±{seekStep}s · HOLD: 2.0× · PINCH: ZOOM
-            </Text>
           </View>
-        </SafeAreaView>
-      </Animated.View>
+
+          <View style={styles.controlBar}>
+            <Pressable style={styles.controlItem} onPress={() => void loadSubtitles()}>
+              <Ionicons name="logo-closed-captioning" size={19} color={cues.length ? colors.accent : colors.text} />
+              <Text style={styles.controlLabel}>SUBTITLES</Text>
+            </Pressable>
+            <Pressable style={styles.controlItem} onPress={() => seekBy(-10)}>
+              <Ionicons name="play-back" size={20} color={colors.text} />
+              <Text style={styles.controlLabel}>10s REWIND</Text>
+            </Pressable>
+            <Pressable style={styles.controlPlay} onPress={togglePlay}>
+              <Ionicons name={playing ? 'pause' : 'play'} size={22} color={colors.bg} />
+            </Pressable>
+            <Pressable style={styles.controlItem} onPress={() => seekBy(10)}>
+              <Ionicons name="play-forward" size={20} color={colors.text} />
+              <Text style={styles.controlLabel}>10s FORWARD</Text>
+            </Pressable>
+            <Pressable style={styles.controlItem} onPress={pickSpeed}>
+              <Text style={styles.controlSpeed}>[{rate.toFixed(1)}x]</Text>
+              <Text style={styles.controlLabel}>SPEED</Text>
+            </Pressable>
+            <Pressable style={styles.controlItem} onPress={() => void togglePip()}>
+              <Ionicons name="scan-outline" size={19} color={colors.text} />
+              <Text style={styles.controlLabel}>PiP</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.ghostSection}>
+            <Pressable style={[styles.ghostPill, ghostActive && styles.ghostPillActive]} onPress={doGhost}>
+              <Ionicons name="pulse-outline" size={17} color={colors.accent} />
+              <Ionicons name="headset-outline" size={18} color={colors.accent} />
+              <Text style={styles.ghostPillText}>{ghostActive ? 'RETURN TO VIDEO' : 'GHOST MODE  ·  AUDIO ONLY'}</Text>
+              <Ionicons name="pulse-outline" size={17} color={colors.accent} />
+            </Pressable>
+            <Text style={styles.ghostHint}>⌄  COLLAPSE TO BACKGROUND AUDIO  ·  SCREEN-OFF ACTIVE</Text>
+          </View>
+
+          <Pressable style={styles.engineCard} onPress={playAsMusic}>
+            <View style={styles.recordIcon}><Ionicons name="disc-outline" size={26} color={colors.accent} /></View>
+            <View style={styles.engineTextBlock}>
+              <Text style={styles.engineTitle}>BT PLAYER</Text>
+              <Text style={styles.engineSubtitle}>BACKGROUND AUDIO ENGINE  ·  {bgBusy ? 'CONNECTING' : 'READY'}</Text>
+            </View>
+            <View style={styles.miniBars}>
+              {[12, 21, 15, 28, 18, 24, 13].map((h, i) => <View key={i} style={[styles.miniBar, { height: h }]} />)}
+            </View>
+          </Pressable>
+          </Animated.View>
+        </View>
+
+        {ghostActive ? (
+          <View style={styles.ghostToast} pointerEvents="none">
+            <Ionicons name="headset" size={14} color={colors.accent} />
+            <Text style={styles.ghostToastText}>GHOST MODE — AUDIO ONLY</Text>
+          </View>
+        ) : null}
+        {scrubShown != null ? <View style={styles.scrubOverlay} pointerEvents="none"><Text style={styles.scrubText}>{fmtSec(scrubShown)}</Text></View> : null}
+        {error ? <View style={styles.errorTag} pointerEvents="none"><Text style={styles.errorText}>{error}</Text></View> : null}
+        {bgNote ? <View style={styles.noteTag} pointerEvents="none"><Ionicons name="musical-notes" size={13} color={colors.accent} /><Text style={styles.noteText}>{bgNote}</Text></View> : null}
+      </SafeAreaView>
     </View>
   );
 }
@@ -744,7 +768,73 @@ function fmtSec(s: number): string {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#000' },
+  root: { flex: 1, backgroundColor: '#08090b' },
+  page: { flex: 1, paddingHorizontal: 14, backgroundColor: '#08090b' },
+  pageContent: { flex: 1, justifyContent: 'space-between', gap: 10, paddingBottom: 8 },
+  headerGroup: { gap: 14 },
+  footerGroup: { gap: 10 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 58 },
+  backButton: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#1c1d20', alignItems: 'center', justifyContent: 'center' },
+  brandBlock: { flex: 1, minWidth: 0 },
+  brandTitle: { color: '#f2f2f4', fontFamily: fonts.mono, fontWeight: '700', fontSize: 17, letterSpacing: 1.5 },
+  brandSlash: { color: colors.accent },
+  brandSubtitle: { color: '#94959b', fontFamily: fonts.mono, fontSize: 7.5, letterSpacing: 1.1, marginTop: 3 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  qualityBadge: { borderRadius: radius.pill, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', paddingHorizontal: 9, paddingVertical: 7, backgroundColor: '#17181a' },
+  rotationBadge: { borderRadius: radius.pill, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', paddingHorizontal: 8, paddingVertical: 7, backgroundColor: '#17181a' },
+  iconButton: { width: 32, height: 32, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', backgroundColor: '#17181a' },
+  qualityText: { color: '#bfc0c4', fontFamily: fonts.mono, fontSize: 8, letterSpacing: 0.7 },
+  settingsButton: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.14)', alignItems: 'center', justifyContent: 'center', backgroundColor: '#17181a' },
+  hintPill: { alignSelf: 'center', borderRadius: radius.pill, paddingHorizontal: 14, paddingVertical: 7, backgroundColor: '#18191c', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
+  hintText: { color: '#a7a8ae', fontFamily: fonts.mono, fontSize: 7.5, letterSpacing: 0.9 },
+  videoStage: { width: '100%', alignItems: 'center', justifyContent: 'center' },
+  videoFrame: { width: '100%', aspectRatio: 16 / 9, overflow: 'hidden', backgroundColor: '#000', borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.09)' },
+  videoScrim: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.08)' },
+  levelPanel: { position: 'absolute', top: '18%', bottom: '18%', width: 42, borderRadius: 22, paddingVertical: 9, alignItems: 'center', justifyContent: 'space-between', backgroundColor: 'rgba(18,19,21,0.76)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
+  levelLeft: { left: 10 },
+  levelRight: { right: 10 },
+  levelTrack: { flex: 1, width: 5, maxHeight: 88, marginVertical: 5, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.18)', justifyContent: 'flex-end', overflow: 'hidden' },
+  levelFill: { width: '100%', borderRadius: 3, backgroundColor: colors.accent },
+  levelLabel: { fontFamily: fonts.mono, fontSize: 5.5, color: '#c3c4c7', letterSpacing: 0.2, transform: [{ rotate: '-90deg' }], width: 52, textAlign: 'center' },
+  levelValue: { fontFamily: fonts.mono, fontSize: 7, color: colors.accent },
+  centerControls: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 12 },
+  skipButton: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(20,21,24,0.72)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
+  skipLabel: { position: 'absolute', bottom: 3, color: '#ddd', fontFamily: fonts.mono, fontSize: 6 },
+  playButton: { width: 70, height: 70, borderRadius: 35, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,107,0,0.76)', borderWidth: 1, borderColor: 'rgba(255,190,125,0.7)', shadowColor: colors.accent, shadowOpacity: 0.45, shadowRadius: 14, elevation: 7 },
+  videoTimeBadge: { position: 'absolute', right: 10, bottom: 9, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: radius.pill, paddingHorizontal: 8, paddingVertical: 5 },
+  videoTimeText: { color: '#fff', fontFamily: fonts.mono, fontSize: 8 },
+  audioVisual: { gap: 6, paddingHorizontal: 6 },
+  waveform: { height: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 2, overflow: 'hidden' },
+  waveBar: { flex: 1, minWidth: 2, maxWidth: 4, borderRadius: 2 },
+  timelineThumb: { position: 'absolute', top: -3, width: 10, height: 10, marginLeft: -5, borderRadius: 5, backgroundColor: colors.accent, shadowColor: colors.accent, shadowOpacity: 0.7, shadowRadius: 6 },
+  trackMeta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  trackCurrent: { flex: 1, color: '#a3a4aa', fontFamily: fonts.mono, fontSize: 7.5, letterSpacing: 0.5 },
+  trackDuration: { color: '#a3a4aa', fontFamily: fonts.mono, fontSize: 8 },
+  subtitleTools: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 5 },
+  miniTool: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6, backgroundColor: '#17181a', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  miniToolOn: { borderColor: 'rgba(255,107,0,0.55)', backgroundColor: 'rgba(255,107,0,0.12)' },
+  miniToolText: { color: '#9b9ca2', fontFamily: fonts.mono, fontSize: 6.5, letterSpacing: 0.4 },
+  miniToolTextOn: { color: colors.accent },
+  syncReadout: { color: colors.accent, fontFamily: fonts.mono, fontSize: 7, minWidth: 27, textAlign: 'center' },
+  controlBar: { minHeight: 62, paddingHorizontal: 7, borderRadius: 32, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)', backgroundColor: '#191a1d', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', gap: 2 },
+  controlItem: { flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 5 },
+  controlLabel: { color: '#a4a5ab', fontFamily: fonts.mono, fontSize: 6.5, letterSpacing: 0.25, textAlign: 'center' },
+  controlPlay: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
+  controlSpeed: { color: '#efeff1', fontFamily: fonts.mono, fontSize: 10 },
+  ghostSection: { alignItems: 'center', gap: 7 },
+  ghostPill: { minHeight: 42, minWidth: '70%', paddingHorizontal: 18, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.accent, backgroundColor: 'rgba(255,107,0,0.13)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, shadowColor: colors.accent, shadowOpacity: 0.45, shadowRadius: 10, elevation: 5 },
+  ghostPillActive: { backgroundColor: 'rgba(255,107,0,0.28)' },
+  ghostPillText: { color: colors.accent, fontFamily: fonts.mono, fontWeight: '700', fontSize: 9, letterSpacing: 0.8 },
+  ghostHint: { color: '#73747a', fontFamily: fonts.mono, fontSize: 6.5, letterSpacing: 0.7 },
+  engineCard: { minHeight: 56, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.13)', backgroundColor: '#17181a', flexDirection: 'row', alignItems: 'center', gap: 10 },
+  recordIcon: { width: 40, height: 40, borderRadius: 10, backgroundColor: '#252629', borderWidth: 1, borderColor: 'rgba(255,107,0,0.42)', alignItems: 'center', justifyContent: 'center' },
+  engineTextBlock: { flex: 1 },
+  engineTitle: { color: '#f1f1f3', fontFamily: fonts.mono, fontWeight: '700', fontSize: 10, letterSpacing: 0.8 },
+  engineSubtitle: { color: '#87888e', fontFamily: fonts.mono, fontSize: 6.5, letterSpacing: 0.5, marginTop: 4 },
+  miniBars: { height: 30, flexDirection: 'row', alignItems: 'center', gap: 3, paddingRight: 4 },
+  miniBar: { width: 3, borderRadius: 2, backgroundColor: colors.accent },
+  ghostToast: { position: 'absolute', top: 90, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 7, paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill, backgroundColor: '#1b1c1f', borderWidth: 1, borderColor: colors.accent },
+  ghostToastText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: colors.accent },
   missing: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center', gap: 14 },
   missingText: { fontFamily: fonts.mono, fontSize: 12, letterSpacing: 2, color: colors.textFaint },
   missingBtn: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: radius.md, borderWidth: 1, borderColor: colors.accent },
@@ -850,7 +940,7 @@ const styles = StyleSheet.create({
   },
   timelineRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   time: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textDim, width: 42, textAlign: 'center' },
-  timelineTrack: { flex: 1, height: 4, backgroundColor: colors.surfaceRaised, borderRadius: 2, overflow: 'hidden' },
+  timelineTrack: { position: 'relative', flex: 1, height: 4, backgroundColor: colors.surfaceRaised, borderRadius: 2, overflow: 'visible' },
   timelineFill: { height: 4, backgroundColor: colors.accent },
   actionsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   actionBtn: {
