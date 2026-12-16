@@ -40,7 +40,7 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
   private val tickRunnable = object : Runnable {
     override fun run() {
       VideoEngine.emitState()
-      ticker.postDelayed(this, 250L)
+      ticker.postDelayed(this, 500L)
     }
   }
 

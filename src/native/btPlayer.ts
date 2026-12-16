@@ -170,6 +170,8 @@ export const btPlayer = {
     BtPlayerCore.videoSelectAudio(groupIndex, trackIndex),
 
   videoSetRate: (rate: number): Promise<void> => BtPlayerCore.videoSetRate(Number(rate) || 1),
+  videoSetVolume: (percent: number): Promise<void> => BtPlayerCore.videoSetVolume(Number(percent) || 0),
+  videoGetVolume: (): Promise<number> => BtPlayerCore.videoGetVolume(),
 
   // — Engine 1: telemetry + daily auto-favorites —
   trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>

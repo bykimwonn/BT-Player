@@ -19,6 +19,8 @@ export type LibraryTrack = {
   durationMs: number;
   filename: string;
   createdAt: number;
+  /** MediaStore file modification time in milliseconds, when available. */
+  modifiedAt?: number;
 };
 
 export type ScanState = 'idle' | 'scanning' | 'done' | 'error';
@@ -72,7 +74,7 @@ export const useLibrary = create<LibraryState>((set) => ({
  * Runs over the MediaStore result before anything reaches the UI or the queue.
  */
 export function gatekeep(
-  raw: { id: string; uri: string; title: string; artist: string; durationMs: number; filename: string; createdAt: number }[],
+  raw: { id: string; uri: string; title: string; artist: string; durationMs: number; filename: string; createdAt: number; modifiedAt?: number }[],
   opts: { minDurationSec: number; excludeWhatsApp: boolean; excludeCallRecordings: boolean; excludeStatus: boolean }
 ): { accepted: LibraryTrack[]; excluded: number } {
   const nameOf = (t: { filename: string; title: string }) => (t.filename || t.title || '').toLowerCase();

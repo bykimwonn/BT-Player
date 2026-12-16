@@ -35,6 +35,8 @@ type AudDResponse = {
 
 /** Capture ~6 s of ambient audio and recognize it. Throws user-facing text. */
 export async function identifySong(): Promise<IdentifyResult> {
+  const permission = await btPlayer.requestRecordAudioPermission().catch(() => ({ granted: false }));
+  if (!permission.granted) throw new Error('MIC PERMISSION NEEDED — ALLOW MICROPHONE ACCESS');
   const path = await btPlayer.identifyCaptureMic(6);
   if (path === 'denied') throw new Error('MIC PERMISSION NEEDED');
   if (!path) throw new Error('CAPTURE FAILED — TRY AGAIN');

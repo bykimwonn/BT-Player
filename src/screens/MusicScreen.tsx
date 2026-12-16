@@ -46,6 +46,7 @@ export function MusicScreen() {
   const queue = usePlayer((s) => s.queue);
   const playerIndex = usePlayer((s) => s.index);
   const positionMs = usePlayer((s) => s.positionMs);
+  const repeatMode = usePlayer((s) => s.repeatMode);
 
   const [query, setQuery] = useState('');
   const identify = useIdentify();
@@ -69,16 +70,18 @@ export function MusicScreen() {
   const updateTrackMeta = useLibrary((s) => s.updateTrackMeta);
 
   // ── sort + long-press track actions ──
-  type SortKey = 'NEWEST' | 'OLDEST' | 'MOST_PLAYED' | 'FAVS_FIRST' | 'TITLE' | 'ARTIST';
+  type SortKey = 'MODIFIED_NEWEST' | 'MODIFIED_OLDEST' | 'MOST_PLAYED' | 'FAVS_FIRST' | 'TITLE_AZ' | 'TITLE_ZA' | 'ARTIST_AZ' | 'ARTIST_ZA';
   const SORTS: { id: SortKey; label: string }[] = [
-    { id: 'NEWEST', label: 'NEWEST FIRST' },
-    { id: 'OLDEST', label: 'OLDEST FIRST' },
+    { id: 'MODIFIED_NEWEST', label: 'DATE MODIFIED · NEWEST' },
+    { id: 'MODIFIED_OLDEST', label: 'DATE MODIFIED · OLDEST' },
+    { id: 'TITLE_AZ', label: 'SONG NAME · A–Z' },
+    { id: 'TITLE_ZA', label: 'SONG NAME · Z–A' },
+    { id: 'ARTIST_AZ', label: 'ARTIST · A–Z' },
+    { id: 'ARTIST_ZA', label: 'ARTIST · Z–A' },
     { id: 'MOST_PLAYED', label: 'MOST PLAYED' },
     { id: 'FAVS_FIRST', label: 'FAVOURITES FIRST' },
-    { id: 'TITLE', label: 'TITLE A–Z' },
-    { id: 'ARTIST', label: 'ARTIST A–Z' },
   ];
-  const [sortKey, setSortKey] = useState<SortKey>('NEWEST');
+  const [sortKey, setSortKey] = useState<SortKey>('MODIFIED_NEWEST');
   const [sortOpen, setSortOpen] = useState(false);
   const [playStats, setPlayStats] = useState<Record<string, { plays: number }>>({});
   const [actionTrack, setActionTrack] = useState<LibraryTrack | null>(null);
@@ -261,11 +264,11 @@ export function MusicScreen() {
         )
       : base.slice();
     switch (sortKey) {
-      case 'NEWEST':
-        out.sort((a, b) => b.createdAt - a.createdAt);
+      case 'MODIFIED_NEWEST':
+        out.sort((a, b) => (b.modifiedAt ?? b.createdAt) - (a.modifiedAt ?? a.createdAt));
         break;
-      case 'OLDEST':
-        out.sort((a, b) => a.createdAt - b.createdAt);
+      case 'MODIFIED_OLDEST':
+        out.sort((a, b) => (a.modifiedAt ?? a.createdAt) - (b.modifiedAt ?? b.createdAt));
         break;
       case 'MOST_PLAYED':
         out.sort(
@@ -279,11 +282,17 @@ export function MusicScreen() {
           (a, b) => (favorites[b.id] ? 1 : 0) - (favorites[a.id] ? 1 : 0) || a.title.localeCompare(b.title)
         );
         break;
-      case 'TITLE':
+      case 'TITLE_AZ':
         out.sort((a, b) => a.title.localeCompare(b.title));
         break;
-      case 'ARTIST':
+      case 'TITLE_ZA':
+        out.sort((a, b) => b.title.localeCompare(a.title));
+        break;
+      case 'ARTIST_AZ':
         out.sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title));
+        break;
+      case 'ARTIST_ZA':
+        out.sort((a, b) => b.artist.localeCompare(a.artist) || b.title.localeCompare(a.title));
         break;
     }
     return out;
@@ -442,6 +451,17 @@ export function MusicScreen() {
           <Ionicons name="swap-vertical-outline" size={12} color={colors.accent} />
           <Text style={[styles.chipText, { color: colors.accent }]}>
             {SORTS.find((s) => s.id === sortKey)?.label}
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.chip, repeatMode === 1 && styles.chipAccent]}
+          onPress={() => void btPlayer.setRepeatMode(repeatMode === 1 ? 0 : 1)}
+          accessibilityRole="switch"
+          accessibilityState={{ checked: repeatMode === 1 }}
+        >
+          <Ionicons name="repeat" size={12} color={repeatMode === 1 ? colors.accent : colors.textDim} />
+          <Text style={[styles.chipText, repeatMode === 1 && styles.chipTextAccent]}>
+            {repeatMode === 1 ? 'REPEAT PLAYLIST ON' : repeatMode === 2 ? 'REPEAT ONE' : 'REPEAT PLAYLIST OFF'}
           </Text>
         </Pressable>
         <Pressable style={styles.chip} onPress={() => setStatsOpen(true)}>

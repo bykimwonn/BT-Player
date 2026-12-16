@@ -321,7 +321,7 @@ export default function StageScreen() {
               color={repeatMode > 0 ? colors.accent : colors.text}
             />
             <Text style={[styles.pillText, repeatMode > 0 && { color: colors.accent }]}>
-              {repeatMode === 0 ? 'REPEAT' : repeatMode === 1 ? 'ALL' : 'ONE'}
+              {repeatMode === 0 ? 'OFF' : repeatMode === 1 ? 'ALL' : 'ONE'}
             </Text>
           </Pressable>
           <Pressable

@@ -657,6 +657,13 @@ class BtPlayerCoreModule : Module() {
     "ok"
   }.runOnQueue(Queues.MAIN)
 
+  AsyncFunction("videoSetVolume") { percent: Double ->
+    VideoEngine.setVolumePercent(percent)
+    "ok"
+  }.runOnQueue(Queues.MAIN)
+
+  AsyncFunction("videoGetVolume") { VideoEngine.volumePercent() }.runOnQueue(Queues.MAIN)
+
   AsyncFunction("videoState") { VideoEngine.stateJson() }.runOnQueue(Queues.MAIN)
 
   AsyncFunction("videoTracks") { VideoEngine.tracksJson() }.runOnQueue(Queues.MAIN)

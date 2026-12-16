@@ -61,7 +61,7 @@ export async function scanLibrary(): Promise<void> {
 
     const meta = await new Query()
       .eq(AssetField.MEDIA_TYPE, MediaType.AUDIO)
-      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
+      .orderBy({ key: AssetField.MODIFICATION_TIME, ascending: false })
       .limit(5000)
       .exeForMetadata();
 
@@ -77,6 +77,7 @@ export async function scanLibrary(): Promise<void> {
           durationMs: m.duration ?? 0,
           filename: m.filename as string,
           createdAt: m.creationTime ?? 0,
+          modifiedAt: m.modificationTime ?? m.creationTime ?? 0,
         };
       });
 

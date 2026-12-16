@@ -50,17 +50,19 @@ object VideoEngine {
         boundView?.get()?.updateVideoSize(videoSize)
       }
       override fun onPlayerError(error: PlaybackException) {
-        listener?.invoke(
-          mapOf(
-            "type" to "error",
-            "message" to (error.message ?: "playback error"),
-            "code" to error.errorCodeName
-          )
-        )
+        emitError(error.message ?: "playback error", error.errorCodeName)
       }
     })
     player = p
     return p
+  }
+
+  private fun emitError(message: String, code: String) {
+    try {
+      listener?.invoke(mapOf("type" to "error", "message" to message, "code" to code))
+    } catch (t: Throwable) {
+      Log.w(TAG, "failed to report video error", t)
+    }
   }
 
   fun emitState() {
@@ -72,15 +74,20 @@ object VideoEngine {
       mainHandler.post { emitState() }
       return
     }
-    listener?.invoke(
-      mapOf(
-        "type" to "state",
-        "positionMs" to p.currentPosition,
-        "durationMs" to p.duration.coerceAtLeast(0L),
-        "isPlaying" to p.isPlaying,
-        "ended" to (p.playbackState == Player.STATE_ENDED)
+    try {
+      listener?.invoke(
+        mapOf(
+          "type" to "state",
+          "positionMs" to p.currentPosition.coerceAtLeast(0L),
+          "durationMs" to p.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L,
+          "isPlaying" to p.isPlaying,
+          "ended" to (p.playbackState == Player.STATE_ENDED)
+        )
       )
-    )
+    } catch (t: Throwable) {
+      // A released player or a bridge listener must never take down the activity.
+      Log.w(TAG, "emitState failed", t)
+    }
   }
 
   private fun safeUri(raw: String): Uri = when {
@@ -90,11 +97,16 @@ object VideoEngine {
   }
 
   fun open(context: Context, uri: String, autoplay: Boolean) {
-    val p = ensure(context)
-    boundView?.get()?.updateVideoSize(VideoSize.UNKNOWN)
-    p.setMediaItem(MediaItem.fromUri(safeUri(uri)))
-    p.prepare()
-    if (autoplay) p.play()
+    try {
+      val p = ensure(context)
+      boundView?.get()?.updateVideoSize(VideoSize.UNKNOWN)
+      p.setMediaItem(MediaItem.fromUri(safeUri(uri)))
+      p.prepare()
+      if (autoplay) p.play()
+    } catch (t: Throwable) {
+      Log.e(TAG, "open failed for uri=$uri", t)
+      emitError(t.message ?: "video could not be opened", "OPEN_FAILED")
+    }
   }
 
   fun setRate(rate: Float) {
@@ -103,6 +115,21 @@ object VideoEngine {
     } catch (t: Throwable) {
       Log.w(TAG, "setRate failed", t)
     }
+  }
+
+  fun setVolumePercent(percent: Double) {
+    try {
+      player?.volume = (percent.coerceIn(0.0, 100.0) / 100.0).toFloat()
+    } catch (t: Throwable) {
+      Log.w(TAG, "setVolumePercent failed", t)
+    }
+  }
+
+  fun volumePercent(): Double = try {
+    ((player?.volume ?: 1f).coerceIn(0f, 1f) * 100.0).toDouble()
+  } catch (t: Throwable) {
+    Log.w(TAG, "volumePercent failed", t)
+    100.0
   }
 
   fun play() = player?.play()
@@ -123,12 +150,18 @@ object VideoEngine {
 
   fun stateJson(): String {
     val p = player ?: return "{\"positionMs\":0,\"durationMs\":0,\"isPlaying\":false,\"ended\":false}"
-    return JSONObject()
-      .put("positionMs", p.currentPosition)
-      .put("durationMs", p.duration.coerceAtLeast(0L))
-      .put("isPlaying", p.isPlaying)
-      .put("ended", p.playbackState == Player.STATE_ENDED)
-      .toString()
+    return try {
+      val duration = p.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
+      JSONObject()
+        .put("positionMs", p.currentPosition.coerceAtLeast(0L))
+        .put("durationMs", duration)
+        .put("isPlaying", p.isPlaying)
+        .put("ended", p.playbackState == Player.STATE_ENDED)
+        .toString()
+    } catch (t: Throwable) {
+      Log.w(TAG, "stateJson failed", t)
+      "{\"positionMs\":0,\"durationMs\":0,\"isPlaying\":false,\"ended\":false}"
+    }
   }
 
   /** ENGINE 2: all selectable audio/text/video groups for dual-audio .mkv etc. */

@@ -181,7 +181,7 @@ export function IdentifySheet({ ctl }: { ctl: IdentifyController }) {
                 <Ionicons name="radio" size={26} color={colors.accent} />
               </View>
               <Text style={styles.listeningTitle}>LISTENING…</Text>
-              <Text style={styles.listeningSub}>IDENTIFYING SONG — 6 SECONDS</Text>
+              <Text style={styles.listeningSub}>CAPTURING ROOM AUDIO — 6 SECONDS</Text>
               <ActivityIndicator color={colors.accent} style={{ marginTop: 14 }} />
             </View>
           ) : ctl.phase === 'error' ? (

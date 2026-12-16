@@ -241,7 +241,7 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
-          <Row label="AudD API token" hint="1-tap IDENTIFY SONG (empty = anonymous trial)">
+          <Row label="AudD API token" hint="Song ID captures room audio through the microphone (not internal or headphone audio) and needs Internet access. A token may be needed if the anonymous trial is unavailable.">
             <View />
           </Row>
           <TextInput

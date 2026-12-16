@@ -25,8 +25,8 @@ export type TheaterVideoPlayer = {
 
 /**
  * Open `uri` on the shared native VideoEngine and expose the expo-video
- * event/method surface the theater already drives. One instance at a time
- * (the theater is a single-item stack screen).
+ * event/method surface the theater drives. One instance at a time; queue
+ * navigation replaces the media item on the same native engine wrapper.
  */
 export function createTheaterPlayer(
   uri: string,
@@ -53,23 +53,30 @@ export function createTheaterPlayer(
   const sub = btPlayer.onVideoState((e) => {
     if (closed) return;
     if (e.type === 'error') {
-      emit('statusChange', { status: 'error' });
+      emit('statusChange', { status: 'error', message: e.message, code: e.code });
       return;
     }
     const prevPlaying = state.isPlaying;
     const prevEnded = state.ended;
+    const prevDurationMs = state.durationMs;
+    const prevPositionMs = state.positionMs;
     state = {
-      positionMs: e.positionMs ?? 0,
-      durationMs: e.durationMs ?? 0,
+      positionMs: Math.max(0, e.positionMs ?? 0),
+      durationMs: Math.max(0, e.durationMs ?? 0),
       isPlaying: !!e.isPlaying,
       ended: !!e.ended,
     };
-    emit('timeUpdate', { currentTime: state.positionMs / 1000 });
+    // Avoid forcing the whole theater tree to render for duplicate native ticks.
+    if (Math.abs(state.positionMs - prevPositionMs) >= 400 || prevEnded !== state.ended) {
+      emit('timeUpdate', { currentTime: state.positionMs / 1000 });
+    }
     if (prevPlaying !== state.isPlaying) {
       emit('playingChange', { isPlaying: state.isPlaying });
     }
     if (!prevEnded && state.ended) emit('playToEnd', {});
-    if (state.durationMs > 0) emit('statusChange', { status: 'readyToPlay' });
+    if (state.durationMs > 0 && state.durationMs !== prevDurationMs) {
+      emit('statusChange', { status: 'readyToPlay' });
+    }
   });
 
   if (uri) void btPlayer.videoOpen(uri, autoplay);
@@ -99,7 +106,13 @@ export function createTheaterPlayer(
       void btPlayer.videoSeek(Math.max(0, state.positionMs + deltaSec * 1000));
     },
     replace: (nextUri) => {
-      if (nextUri) void btPlayer.videoOpen(nextUri, true);
+      if (!nextUri) return;
+      const wasPlaying = state.isPlaying;
+      state = { positionMs: 0, durationMs: 0, isPlaying: false, ended: false };
+      emit('timeUpdate', { currentTime: 0 });
+      if (wasPlaying) emit('playingChange', { isPlaying: false });
+      void btPlayer.videoOpen(nextUri, true);
+      if (currentRate !== 1) void btPlayer.videoSetRate(currentRate);
     },
     get playing() {
       return state.isPlaying;
