@@ -13,8 +13,8 @@ const BtPlayerCore = requireNativeModule('BtPlayerCore');
  */
 export const BtVideoView = requireNativeViewManager<{
   active?: boolean;
-  /** FIT shows the full image; FILL/CROP preserve aspect ratio and crop overflow. */
-  contentFit?: 'contain' | 'cover' | 'fit' | 'fill' | 'crop';
+  /** FIT preserves the whole frame; FILL/CROP crop without stretching; ORIGINAL is 100% pixels. */
+  contentFit?: 'contain' | 'cover' | 'fit' | 'fill' | 'crop' | 'original';
   /** Content rotation in degrees: 0 | 90 | 180 | 270. */
   rotation?: number;
   style?: unknown;

@@ -828,7 +828,9 @@ export function MusicScreen() {
       const listId = parsePlaylistId(ytmUrl);
       if (!listId) throw new Error('PASTE A music.youtube.com PLAYLIST LINK');
       const pl = await fetchPlaylist(listId);
-      if (pl.entries.length === 0) throw new Error('PLAYLIST UNAVAILABLE (CONSENT WALL OR EMPTY)');
+      if (pl.entries.length === 0) {
+        throw new Error('NO TRACKS RETURNED — RECONNECT YOUTUBE IN SETTINGS OR CHECK PLAYLIST ACCESS');
+      }
       setYtmPending({ id: listId, url: ytmUrl, title: pl.title, coverUrl: pl.coverUrl, entries: pl.entries });
       const res = await buildHybridQueue(pl.entries, tracks, useSettings.getState().streamResolverUrl);
       setYtmResult(res);

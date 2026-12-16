@@ -64,7 +64,7 @@ export default function TheaterScreen() {
   const [positionSec, setPositionSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [rate, setRate] = useState(speed);
-  const [contentFit, setContentFit] = useState<'contain' | 'cover'>(pinchMode === 'fill' ? 'cover' : 'contain');
+  const [contentFit, setContentFit] = useState<'contain' | 'cover' | 'original'>(pinchMode === 'fill' ? 'cover' : 'contain');
   const [rotation, setRotation] = useState(0);
   const [brightnessDelta, setBrightnessDelta] = useState<number | null>(null);
   const [volumeShown, setVolumeShown] = useState<number | null>(null);
@@ -660,12 +660,17 @@ export default function TheaterScreen() {
               style={styles.hudBtn}
               hitSlop={10}
               onPress={() => {
-                const next = contentFit === 'contain' ? 'cover' : 'contain';
+                const next =
+                  contentFit === 'contain' ? 'cover' : contentFit === 'cover' ? 'original' : 'contain';
                 setContentFit(next);
-                setSetting('pinchMode', next === 'cover' ? 'fill' : 'fit');
+                if (next !== 'original') {
+                  setSetting('pinchMode', next === 'cover' ? 'fill' : 'fit');
+                }
               }}
             >
-              <Text style={styles.speedText}>{contentFit === 'contain' ? 'FIT' : 'FILL'}</Text>
+              <Text style={styles.speedText}>
+                {contentFit === 'contain' ? 'FIT' : contentFit === 'cover' ? 'FILL' : '100%'}
+              </Text>
             </Pressable>
             <Pressable
               style={styles.hudBtn}

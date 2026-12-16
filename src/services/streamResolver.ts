@@ -22,7 +22,7 @@ type ResolverResponse = {
  */
 const searchCache = new Map<string, { at: number; items: FeedItem[] }>();
 const SEARCH_TTL_MS = 90_000;
-const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+export const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
 
 function decodeText(s: string): string {
   return s.replace(/\\u0026/g, '&').replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();

@@ -16,6 +16,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
 import expo.modules.kotlin.AppContext
+import kotlin.math.roundToInt
 import expo.modules.kotlin.views.ExpoView
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -50,15 +51,26 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
     )
   }
 
+  private enum class DisplayMode { FIT, CROP, ORIGINAL }
+  private var displayMode = DisplayMode.FIT
+
   fun setFit(fit: String) {
     try {
-      // FIT shows the complete frame. FILL/COVER/CROP all mean preserve the
-      // source ratio and fill the viewport, cropping overflow (never stretch).
-      playerView.resizeMode = if (fit == "contain" || fit == "fit") {
-        AspectRatioFrameLayout.RESIZE_MODE_FIT
-      } else {
-        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+      displayMode = when (fit.lowercase()) {
+        "contain", "fit" -> DisplayMode.FIT
+        "cover", "fill", "crop" -> DisplayMode.CROP
+        "original", "100%" -> DisplayMode.ORIGINAL
+        else -> DisplayMode.FIT
       }
+      // FIT shows the whole frame; CROP fills while preserving its ratio.
+      // ORIGINAL renders at decoder pixel dimensions, centered and unclipped
+      // by scaling (the parent viewport may naturally show only part of it).
+      playerView.resizeMode = if (displayMode == DisplayMode.CROP) {
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+      } else {
+        AspectRatioFrameLayout.RESIZE_MODE_FIT
+      }
+      applyRotation()
     } catch (t: Throwable) {
       Log.w("BtVideoView", "setFit failed", t)
     }
@@ -102,7 +114,13 @@ class BtVideoView(context: Context, appContext: AppContext) : ExpoView(context, 
       val h = height
       val lp = playerView.layoutParams as LayoutParams
       playerView.rotation = combinedRotation.toFloat()
-      if (
+      if (displayMode == DisplayMode.ORIGINAL && orientation != null && hasFrameGeometry) {
+        val pixelRatio = orientation.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+        lp.width = (orientation.width * pixelRatio).roundToInt().coerceAtLeast(1)
+        lp.height = orientation.height.coerceAtLeast(1)
+        lp.gravity = Gravity.CENTER
+        playerView.layoutParams = lp
+      } else if (
         (combinedRotation == 90 || combinedRotation == 270) &&
         hasFrameGeometry &&
         w > 0 &&
