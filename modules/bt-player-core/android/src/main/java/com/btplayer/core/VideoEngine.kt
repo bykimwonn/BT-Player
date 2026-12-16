@@ -79,7 +79,7 @@ object VideoEngine {
         mapOf(
           "type" to "state",
           "positionMs" to p.currentPosition.coerceAtLeast(0L),
-          "durationMs" to p.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L,
+          "durationMs" to (p.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L),
           "isPlaying" to p.isPlaying,
           "ended" to (p.playbackState == Player.STATE_ENDED)
         )
