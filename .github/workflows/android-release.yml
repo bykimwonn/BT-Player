@@ -245,6 +245,30 @@ jobs:
             exit "$status"
           fi
           echo "assembleRelease OK"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "Android SDK path is not set"
+            exit 1
+          fi
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ]; then
+            echo "Android build-tools apksigner/aapt were not found"
+            exit 1
+          fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
+          "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
+          head -n 8 "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -q "versionCode='2'" "$RUNNER_TEMP/apk-badging.txt"
+          {
+            echo "### APK signature and package validation"
+            echo '```text'
+            cat "$RUNNER_TEMP/apk-signature.txt"
+            head -n 8 "$RUNNER_TEMP/apk-badging.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Collect build failure diagnostics
         if: always()
