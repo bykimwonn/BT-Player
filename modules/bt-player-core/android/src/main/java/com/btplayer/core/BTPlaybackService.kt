@@ -22,6 +22,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
@@ -45,7 +46,7 @@ import org.json.JSONObject
  * Persistent MediaSessionService hosting the unified audio engine.
  *
  * - Single ExoPlayer playlist fed from JS (dual queues live in JS: AudioQueueManager
- *   feeds this service, VideoSessionManager drives expo-video).
+ *   feeds this service and the app UI controls audio).
  * - Equal-power crossfade across the gapless boundary (single-player volume envelope).
  * - Native A-B loop and sleep timer that keep working while the app is backgrounded.
  * - Notification actions are routed through [PlaybackActionReceiver].
@@ -170,7 +171,13 @@ class BTPlaybackService : MediaSessionService() {
       null
     }
 
+    val audioOnlyTracks = DefaultTrackSelector(this).apply {
+      parameters = buildUponParameters()
+        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+        .build()
+    }
     val exoBuilder = ExoPlayer.Builder(this)
+      .setTrackSelector(audioOnlyTracks)
       .setAudioAttributes(audioAttributes, true)
       .setHandleAudioBecomingNoisy(true)
       .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -584,10 +591,7 @@ class BTPlaybackService : MediaSessionService() {
     const val BT_PLAYER_SESSION_ID = "bt_player_core_session"
     const val TICK_MS = 250L
 
-    /**
-     * Module 2: 500 MB LRU media cache. Shared so the rolling offline pool
-     * can purge a video's cached stream segments when it is swept.
-     */
+    /** Shared 500 MB LRU cache for streamed audio. */
     @Volatile
     var sharedCache: androidx.media3.datasource.cache.Cache? = null
 
@@ -601,8 +605,7 @@ class BTPlaybackService : MediaSessionService() {
 
 
 /**
- * Module 2 media routing: http(s) media goes through [CacheDataSource] so
- * every streamed track lands in the 500 MB LRU cache for zero-data replay,
+ * HTTP(S) audio goes through [CacheDataSource] for zero-data replay,
  * while `content://` and `file://` sources use [DefaultDataSource] directly
  * so local files are never copied into (and never evict) the cache.
  */
@@ -636,7 +639,6 @@ internal class HybridMediaSourceFactory(
   override fun setLoadErrorHandlingPolicy(p0: LoadErrorHandlingPolicy): MediaSource.Factory = this
 
   companion object {
-    /** VideoEngine entry point — shares the service's 500 MB cache when present. */
     fun create(context: Context): HybridMediaSourceFactory {
       val shared = synchronized(BTPlaybackService::class.java) {
         BTPlaybackService.sharedCache ?: run {

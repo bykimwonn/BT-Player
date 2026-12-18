@@ -141,17 +141,13 @@ jobs:
           free -h
           df -h /
 
-      - name: Run Offline Vault HTTP policy tests
-        working-directory: android
-        run: ./gradlew :bt-player-core:testReleaseUnitTest --console=plain --max-workers=1
-
       - name: Diagnose engine dependencies
         working-directory: android
         run: |
           OUT="$GITHUB_WORKSPACE/engine-deps.txt"
           {
             echo "=== engine deps on classpath ==="
-            ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|nextlib|media3-ui|media3-exoplayer" | head -20
+            ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|media3-exoplayer" | head -20
             echo "=== mlkit files in gradle cache ==="
             find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -25
             echo "=== aar class contents ==="

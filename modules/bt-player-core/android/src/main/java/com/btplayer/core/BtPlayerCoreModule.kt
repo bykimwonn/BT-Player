@@ -21,6 +21,7 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import androidx.media3.session.MediaSessionService
+import androidx.work.WorkManager
 import org.json.JSONObject
 
 /**
@@ -55,9 +56,6 @@ class BtPlayerCoreModule : Module() {
       "onMusungoDevice",
       "onOutputDeviceChanged",
       "onShareText",
-      "onPoolNeedsRefill",
-      "onVideoState",
-      "onPipAction",
       "onLiveCaption"
     )
 
@@ -71,6 +69,25 @@ class BtPlayerCoreModule : Module() {
         Log.e("BtPlayerCore", "installCrashHandler failed", t)
       }
       try {
+        // Remove legacy video-pool work and downloaded clips when upgrading from
+        // a build that still shipped the feed/offline-video feature.
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("pool_refill") }
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork("pool_periodic") }
+        runCatching {
+          java.io.File(
+            android.os.Environment.getExternalStorageDirectory(),
+            "Android/media/${context.packageName}/OfflinePool"
+          ).deleteRecursively()
+        }
+        runCatching {
+          context.cacheDir.listFiles()?.filter { it.name.startsWith("vthumb_") }
+            ?.forEach { it.delete() }
+        }
+        runCatching { context.deleteDatabase("rolling_feed_pool.db") }
+        runCatching {
+          context.getSharedPreferences("bt_pool_prefs", android.content.Context.MODE_PRIVATE)
+            .edit().clear().apply()
+        }
         BTPlaybackService.listener = serviceListener
         VisualizerBridge.getOrCreate(context).listener = visualizerListener
         btMonitor = BluetoothProfileMonitor(context).also {
@@ -79,20 +96,12 @@ class BtPlayerCoreModule : Module() {
         }
         // Surface a share payload that launched the app.
         appContext.currentActivity?.intent?.let { intent -> captureShareIntent(intent) }
-        // Module 3: rolling offline pool + connectivity-driven refill.
-        RollingPool.onNeedsRefill = {
-          sendEvent("onPoolNeedsRefill", emptyMap())
-        }
-        RollingPool.start(context)
-        VideoEngine.listener = { m -> sendEvent("onVideoState", m) }
-        PiPHelper.actionListener = { a -> sendEvent("onPipAction", mapOf("action" to a)) }
       } catch (t: Throwable) {
         Log.e("BtPlayerCore", "OnCreate init failed", t)
       }
     }
 
     OnDestroy {
-      RollingPool.stop()
       BTPlaybackService.listener = null
       VisualizerBridge.instance?.stop()
       btMonitor?.stop()
@@ -459,12 +468,13 @@ class BtPlayerCoreModule : Module() {
         }
       }
       val rel = relative ?: return ""
+      if (!fileName.endsWith(".lrc", ignoreCase = true)) return ""
       val values = android.content.ContentValues().apply {
         put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fileName)
         put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, rel)
         put(
           android.provider.MediaStore.MediaColumns.MIME_TYPE,
-          if (fileName.endsWith(".lrc")) "text/plain" else "application/x-subrip"
+          "text/plain"
         )
         put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
       }
@@ -483,54 +493,6 @@ class BtPlayerCoreModule : Module() {
     } catch (t: Throwable) {
       Log.w("BTPModule", "sidecar save failed", t)
       ""
-    }
-  }
-
-  fun osdbHash(uriStr: String): String {
-    var channel: java.nio.channels.FileChannel? = null
-    var pfd: android.os.ParcelFileDescriptor? = null
-    return try {
-      val size: Long
-      if (uriStr.startsWith("content://")) {
-        val descriptor = context.contentResolver
-          .openFileDescriptor(android.net.Uri.parse(uriStr), "r") ?: return ""
-        pfd = descriptor
-        channel = java.io.FileInputStream(descriptor.fileDescriptor).channel
-        size = descriptor.statSize
-      } else {
-        val path = uriStr.removePrefix("file://")
-        channel = java.io.FileInputStream(path).channel
-        size = channel.size()
-      }
-      if (size <= 0) return ""
-      fun sumRegion(ch: java.nio.channels.FileChannel, pos: Long, len: Int): Long {
-        val buf = java.nio.ByteBuffer.allocate(len)
-          .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        ch.position(pos)
-        while (buf.hasRemaining()) {
-          if (ch.read(buf) < 0) break
-        }
-        buf.flip()
-        var sum = 0L
-        while (buf.remaining() >= 4) sum += buf.int.toLong() and 0xFFFFFFFFL
-        return sum
-      }
-      val ch = channel
-      var hash = sumRegion(ch, 0L, minOf(65536L, size).toInt())
-      hash += size
-      if (size > 65536L) hash += sumRegion(ch, size - 65536L, 65536)
-      val unsigned = if (hash < 0) {
-        java.math.BigInteger.ONE.shiftLeft(64).add(java.math.BigInteger.valueOf(hash))
-      } else {
-        java.math.BigInteger.valueOf(hash)
-      }
-      unsigned.toString()
-    } catch (t: Throwable) {
-      Log.w("BTPModule", "osdbHash failed", t)
-      ""
-    } finally {
-      try { channel?.close() } catch (_: Throwable) {}
-      try { pfd?.close() } catch (_: Throwable) {}
     }
   }
 
@@ -600,207 +562,38 @@ class BtPlayerCoreModule : Module() {
     return if (samplesRead > 0) outFile.absolutePath else ""
   }
 
-  // ── ENGINE 6: floating mini-window ──
-  AsyncFunction("setPiPContext") { active: Boolean, w: Int, h: Int ->
-    PiPHelper.active = active
-    PiPHelper.aspectW = w.coerceIn(1, 64)
-    PiPHelper.aspectH = h.coerceIn(1, 64)
-    "ok"
-  }
-
-  AsyncFunction("enterPip") {
-    val act = appContext.currentActivity
-    if (act == null) {
-      "no-activity"
-    } else {
-      android.os.Handler(android.os.Looper.getMainLooper()).post { PiPHelper.maybeEnter(act) }
-      "ok"
-    }
-  }
-
-  // ── ENGINE 2: universal FFmpeg video engine ──
-  // runOnQueue(Queues.MAIN): the ExoPlayer was built on main — calling it from
-  // expo's AsyncFunctionQueue trips media3's verifyApplicationThread (the
-  // crash-3.log "wrong thread" IllegalStateException).
-  AsyncFunction("videoOpen") { uri: String, autoplay: Boolean ->
-    VideoEngine.open(context, uri, autoplay)
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoPlay") {
-    VideoEngine.play()
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoPause") {
-    VideoEngine.pause()
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoSeek") { ms: Double ->
-    VideoEngine.seek(ms.toLong())
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoStop") {
-    VideoEngine.stop()
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoRelease") {
-    VideoEngine.release()
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoSetRate") { rate: Double ->
-    VideoEngine.setRate(rate.toFloat())
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoSetVolume") { percent: Double ->
-    VideoEngine.setVolumePercent(percent)
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoGetVolume") { VideoEngine.volumePercent() }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoState") { VideoEngine.stateJson() }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoTracks") { VideoEngine.tracksJson() }.runOnQueue(Queues.MAIN)
-
-  AsyncFunction("videoSelectAudio") { g: Double, t: Double ->
-    VideoEngine.selectAudioTrack(g.toInt(), t.toInt())
-    "ok"
-  }.runOnQueue(Queues.MAIN)
-
-  // ── ENGINE 1: play telemetry + daily auto-favorites ──
-  AsyncFunction("trackRecord") { trackId: String, positionMs: Double, durationMs: Double ->
-    telemetryStore.record(trackId, positionMs.toLong(), durationMs.toLong())
-    "ok"
-  }
-
-  AsyncFunction("dailyFavorites") { limit: Double -> telemetryStore.favorites(limit.toInt()) }
-
-  /** Play-count map for the MOST PLAYED sort: { "<id>": { plays, last } }. */
-  AsyncFunction("telemetryJson") { telemetryStore.allStatsJson() }
-
-  /** Delete a MediaStore audio/video row by content URI (library delete). */
-  AsyncFunction("deleteMedia") { uriStr: String ->
+  /** MediaStore title/artist edit for the audio library. */
+  AsyncFunction("editTrackMediaMeta") { id: String, title: String, artist: String ->
     try {
-      context.contentResolver.delete(android.net.Uri.parse(uriStr), null, null) > 0
+      val uri = android.content.ContentUris.withAppendedId(
+        android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+        id.toLong()
+      )
+      val cv = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.Audio.Media.TITLE, title)
+        put(android.provider.MediaStore.Audio.Media.ARTIST, artist)
+      }
+      context.contentResolver.update(uri, cv, null, null) > 0
     } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "deleteMedia failed: $uriStr", t)
+      Log.w("BtPlayerCore", "editTrackMediaMeta failed", t)
       false
     }
   }
 
-  // ── ENGINE 3/4: .lrc / .srt sidecar writes beside the original file ──
-  AsyncFunction("saveSidecarFile") { parentUri: String, fileName: String, text: String ->
-    writeSidecar(parentUri, fileName, text)
-  }
-
-  // ── ENGINE 3: permanent offline lyrics cache (Android/media/<pkg>/Lyrics) ──
-  AsyncFunction("saveAppFile") { fileName: String, text: String ->
+  /** Set the device ringtone from an audio MediaStore content URI. */
+  AsyncFunction("setRingtone") { uriString: String ->
     try {
-      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
-      val dir = java.io.File(base, "Lyrics")
-      if (!dir.exists()) dir.mkdirs()
-      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-      val f = java.io.File(dir, safe)
-      f.writeText(text, Charsets.UTF_8)
-      f.absolutePath
-    } catch (t: Throwable) {
-      Log.w("BTPModule", "saveAppFile failed", t)
-      ""
-    }
-  }
-
-  AsyncFunction("readAppFile") { fileName: String ->
-    try {
-      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
-      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-      val f = java.io.File(java.io.File(base, "Lyrics"), safe)
-      if (f.exists()) f.readText(Charsets.UTF_8) else ""
-    } catch (t: Throwable) {
-      ""
-    }
-  }
-
-  // ── ENGINE 5: OpenSubtitles 64-bit hash + ambient identification capture ──
-  AsyncFunction("osdbHash") { uri: String -> osdbHash(uri) }
-
-  AsyncFunction("identifyCaptureMic") { seconds: Double ->
-    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
-      androidx.core.content.ContextCompat.checkSelfPermission(
-        context, android.Manifest.permission.RECORD_AUDIO
+      android.media.RingtoneManager.setActualDefaultRingtoneUri(
+        context,
+        android.media.RingtoneManager.TYPE_RINGTONE,
+        android.net.Uri.parse(uriString)
       )
-    if (granted) captureIdentifyWav(seconds) else "denied"
-  }
-
-  // ── ENGINE 4: ML Kit on-device translation ──
-  AsyncFunction("translatePrepare") { source: String, target: String ->
-    try {
-      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
-      try {
-        // Task<Void>: await throws on failure (caught below -> "fail").
-        com.google.android.gms.tasks.Tasks.await(
-          translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-        )
-        "ok"
-      } finally {
-        translator.close()
-      }
+      "OK"
     } catch (t: Throwable) {
-      "fail"
+      Log.w("BtPlayerCore", "setRingtone failed", t)
+      "FAILED: ${t.message ?: t.javaClass.simpleName}"
     }
   }
-
-  AsyncFunction("translateText") { text: String, source: String, target: String ->
-    try {
-      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
-      try {
-        com.google.android.gms.tasks.Tasks.await(translator.translate(text))
-      } finally {
-        translator.close()
-      }
-    } catch (t: Throwable) {
-      ""
-    }
-  }
-
-  AsyncFunction("translateDetect") { text: String ->
-    try {
-      val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
-      try {
-        com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
-      } finally {
-        id.close()
-      }
-    } catch (t: Throwable) {
-      "und"
-    }
-  }
-
-  AsyncFunction("liveTranslateStart") { source: String -> startLiveTranslate(source) }
-
-  AsyncFunction("liveTranslateStop") { stopLiveTranslate() }
-
-  // ── ENGINE 2/6 surface: native FFmpeg video view hosted in React Native ──
-  View(BtVideoView::class) {
-    Prop("active") { view: BtVideoView, active: Boolean -> view.bind(active) }
-    Prop("contentFit") { view: BtVideoView, fit: String -> view.setFit(fit) }
-    Prop("rotation") { view: BtVideoView, deg: Int -> view.setRotationDeg(deg) }
-  }
-
-  // endregion
-
-  // region share receiver
-
-    AsyncFunction<String?>("getSharedText") { pendingShareText }
-
-    Function("clearSharedText") { pendingShareText = null }
-
-    // endregion
 
   // region connected accounts (Module 1)
 
@@ -902,100 +695,9 @@ class BtPlayerCoreModule : Module() {
 
   // endregion
 
-  // region rolling offline pool (Module 3)
-
-  AsyncFunction("poolAddCandidates") { json: String ->
-    RollingPool.addCandidates(json)
-  }
-
-  AsyncFunction("poolStatus") {
-    RollingPool.statusJson()
-  }
 
   /**
-   * Frame-zero JPEG for a video URI — powers the Video workspace thumbnails.
-   * Extracted once with MediaMetadataRetriever, then cached in cacheDir so
-   * subsequent launches are a plain file read.
-   */
-  AsyncFunction("videoThumb") { uri: String ->
-    try {
-      val digest = java.security.MessageDigest.getInstance("MD5")
-        .digest(uri.toByteArray())
-        .joinToString("") { ((it.toInt() and 0xff) + 0x100).toString(16).substring(1) }
-      val out = java.io.File(context.cacheDir, "vthumb_$digest.jpg")
-      if (out.exists() && out.length() > 0L) {
-        "file://${out.absolutePath}"
-      } else {
-        val retriever = android.media.MediaMetadataRetriever()
-        try {
-          retriever.setDataSource(context, android.net.Uri.parse(uri))
-          val frame = retriever.getFrameAtTime(
-            0,
-            android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-          )
-          if (frame == null) {
-            ""
-          } else {
-            java.io.FileOutputStream(out).use { fos ->
-              frame.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, fos)
-            }
-            frame.recycle()
-            "file://${out.absolutePath}"
-          }
-        } finally {
-          try {
-            retriever.release()
-          } catch (_: Throwable) {
-          }
-        }
-      }
-    } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "videoThumb failed", t)
-      ""
-    }
-  }
-
-  AsyncFunction("poolList") { offset: Int, limit: Int ->
-    RollingPool.listJson(offset, limit)
-  }
-
-  AsyncFunction("poolMarkWatched") { videoId: String, currentIndex: Int ->
-    RollingPool.markWatched(videoId, currentIndex)
-  }
-
-  AsyncFunction("poolOnFeedPage") { currentIndex: Int ->
-    RollingPool.onFeedPageChanged(currentIndex)
-  }
-
-  AsyncFunction("poolSetPinned") { videoId: String, pinned: Boolean ->
-    RollingPool.setPinned(videoId, pinned)
-  }
-
-  AsyncFunction("poolConfigure") { dataMode: String, targetSize: Int ->
-    RollingPool.configure(dataMode, targetSize)
-  }
-
-  AsyncFunction("poolSaveNow") { json: String ->
-    RollingPool.saveNow(json)
-  }
-
-  AsyncFunction("poolKickRefill") {
-    RollingPool.scheduleRefill()
-  }
-
-  /** JS refill stats (fetch/resolve counts) surfaced in the feed ⋮ menu. */
-  AsyncFunction("poolNote") { json: String ->
-    RollingPool.noteRefill(json)
-  }
-
-  /** Explicit vault delete — file + row. */
-  AsyncFunction("poolRemove") { videoId: String ->
-    RollingPool.removeRow(videoId)
-  }
-
-  /**
-   * Raw POST for on-device JSON APIs (YouTube `player` endpoint — resolves
-   * direct stream URLs for the offline pool / background music). Returns the
+   * Raw POST for YouTube Music playlist/audio metadata APIs. Returns the
    * response body, or "" on failure — never throws.
    */
   AsyncFunction("webPost") { url: String, body: String ->
@@ -1062,43 +764,127 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  /** MediaStore title/artist edit (Music long-press → EDIT). */
-  AsyncFunction("editTrackMediaMeta") { id: String, title: String, artist: String ->
+
+  // ── ENGINE 1: play telemetry + daily auto-favorites ──
+  AsyncFunction("trackRecord") { trackId: String, positionMs: Double, durationMs: Double ->
+    telemetryStore.record(trackId, positionMs.toLong(), durationMs.toLong())
+    "ok"
+  }
+
+  AsyncFunction("dailyFavorites") { limit: Double -> telemetryStore.favorites(limit.toInt()) }
+
+  /** Play-count map for the MOST PLAYED sort: { "<id>": { plays, last } }. */
+  AsyncFunction("telemetryJson") { telemetryStore.allStatsJson() }
+
+  /** Delete a MediaStore audio row by content URI (library delete). */
+  AsyncFunction("deleteMedia") { uriStr: String ->
     try {
-      val uri = android.content.ContentUris.withAppendedId(
-        android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-        id.toLong()
-      )
-      val cv = android.content.ContentValues().apply {
-        put(android.provider.MediaStore.Audio.Media.TITLE, title)
-        put(android.provider.MediaStore.Audio.Media.ARTIST, artist)
-      }
-      context.contentResolver.update(uri, cv, null, null) > 0
+      context.contentResolver.delete(android.net.Uri.parse(uriStr), null, null) > 0
     } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "editTrackMediaMeta failed", t)
+      Log.w("BtPlayerCore", "deleteMedia failed: $uriStr", t)
       false
     }
   }
 
-  /** Set the device ringtone from a MediaStore content URI. */
-  AsyncFunction("setRingtone") { uriString: String ->
+  // ── ENGINE 3: .lrc sidecar writes beside the original file ──
+  AsyncFunction("saveSidecarFile") { parentUri: String, fileName: String, text: String ->
+    writeSidecar(parentUri, fileName, text)
+  }
+
+  // ── ENGINE 3: permanent lyrics cache (Android/media/<pkg>/Lyrics) ──
+  AsyncFunction("saveAppFile") { fileName: String, text: String ->
     try {
-      val uri = android.net.Uri.parse(uriString)
-      android.media.RingtoneManager.setActualDefaultRingtoneUri(
-        context,
-        android.media.RingtoneManager.TYPE_RINGTONE,
-        uri
-      )
-      "OK"
+      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
+      val dir = java.io.File(base, "Lyrics")
+      if (!dir.exists()) dir.mkdirs()
+      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      val f = java.io.File(dir, safe)
+      f.writeText(text, Charsets.UTF_8)
+      f.absolutePath
     } catch (t: Throwable) {
-      Log.w("BtPlayerCore", "setRingtone failed", t)
-      "FAILED: ${t.message ?: t.javaClass.simpleName}"
+      Log.w("BTPModule", "saveAppFile failed", t)
+      ""
     }
   }
 
+  AsyncFunction("readAppFile") { fileName: String ->
+    try {
+      val base = java.io.File(android.os.Environment.getExternalStorageDirectory(), "Android/media/${context.packageName}")
+      val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      val f = java.io.File(java.io.File(base, "Lyrics"), safe)
+      if (f.exists()) f.readText(Charsets.UTF_8) else ""
+    } catch (t: Throwable) {
+      ""
+    }
+  }
+
+  // ── ENGINE 5: ambient audio identification capture ──
+
+  AsyncFunction("identifyCaptureMic") { seconds: Double ->
+    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
+      androidx.core.content.ContextCompat.checkSelfPermission(
+        context, android.Manifest.permission.RECORD_AUDIO
+      )
+    if (granted) captureIdentifyWav(seconds) else "denied"
+  }
+
+  // ── ENGINE 4: ML Kit on-device translation ──
+  AsyncFunction("translatePrepare") { source: String, target: String ->
+    try {
+      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
+      try {
+        // Task<Void>: await throws on failure (caught below -> "fail").
+        com.google.android.gms.tasks.Tasks.await(
+          translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+        )
+        "ok"
+      } finally {
+        translator.close()
+      }
+    } catch (t: Throwable) {
+      "fail"
+    }
+  }
+
+  AsyncFunction("translateText") { text: String, source: String, target: String ->
+    try {
+      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
+      try {
+        com.google.android.gms.tasks.Tasks.await(translator.translate(text))
+      } finally {
+        translator.close()
+      }
+    } catch (t: Throwable) {
+      ""
+    }
+  }
+
+  AsyncFunction("translateDetect") { text: String ->
+    try {
+      val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
+      try {
+        com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
+      } finally {
+        id.close()
+      }
+    } catch (t: Throwable) {
+      "und"
+    }
+  }
+
+  AsyncFunction("liveTranslateStart") { source: String -> startLiveTranslate(source) }
+
+  AsyncFunction("liveTranslateStop") { stopLiveTranslate() }
+
   // endregion
 
-  // region library helpers
+  // region share receiver
+
+    AsyncFunction<String?>("getSharedText") { pendingShareText }
+
+    Function("clearSharedText") { pendingShareText = null }
+
+    // endregion
 
   /**
    * Batch folder lookup for the FOLDERS chip: maps MediaStore ids to their

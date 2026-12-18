@@ -1,6 +1,6 @@
-// ─── ENGINE 5: floating IDENTIFY radar + Spatial Obsidian Glass result card ────
-// Dual-use: the FAB (FEED / VIDEO) and the search-pill radar (MUSIC) both drive
-// the same 6s capture → AudD pipeline and open this sheet with one-tap actions.
+// ─── Audio identify radar + Spatial Obsidian Glass result card ────
+// Music-screen radar drives
+// the same six-second capture → AudD pipeline and audio actions.
 
 import React, { useCallback, useState } from 'react';
 import {
@@ -18,8 +18,6 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { identifySong, type IdentifyResult } from '../services/identify';
 import { useLibrary } from '../stores/libraryStore';
-import { useVault } from '../stores/vaultStore';
-import { fetchTopic } from '../services/streamResolver';
 import { playAudioQueue, ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
@@ -105,28 +103,6 @@ function IdentifyActions({ ctl }: { ctl: IdentifyController }) {
     void Linking.openURL(url).catch(() => ctl.flash('YTM UNAVAILABLE'));
   };
 
-  const saveVault = async () => {
-    try {
-      const items = await fetchTopic(query);
-      const first = items[0];
-      if (!first?.uri) {
-        ctl.flash('RESOLVER NEEDED FOR VAULT SAVE');
-        return;
-      }
-      useVault.getState().add({
-        id: `identify:${Date.now()}`,
-        uri: first.uri,
-        title: r.title,
-        artist: r.artist,
-        durationMs: first.durationMs ?? 0,
-        kind: 'audio',
-      });
-      ctl.flash('SAVED TO VAULT (.m4a VIA RESOLVER)');
-    } catch {
-      ctl.flash('VAULT SAVE FAILED');
-    }
-  };
-
   const copyTitle = async () => {
     await Clipboard.setStringAsync(`${r.title} — ${r.artist}`);
     ctl.flash('TITLE COPIED');
@@ -151,10 +127,6 @@ function IdentifyActions({ ctl }: { ctl: IdentifyController }) {
       <Pressable style={styles.action} onPress={openYtm}>
         <Ionicons name="logo-youtube" size={15} color={colors.accent} />
         <Text style={styles.actionText}>IMPORT YTM</Text>
-      </Pressable>
-      <Pressable style={styles.action} onPress={() => void saveVault()}>
-        <Ionicons name="download-outline" size={15} color={colors.cyan} />
-        <Text style={[styles.actionText, { color: colors.cyan }]}>VAULT</Text>
       </Pressable>
       <Pressable style={styles.action} onPress={() => void copyTitle()}>
         <Ionicons name="copy-outline" size={15} color={colors.textDim} />
@@ -228,7 +200,7 @@ export function IdentifySheet({ ctl }: { ctl: IdentifyController }) {
   );
 }
 
-/** Floating radar — drop into FEED / VIDEO screens. */
+/** Floating identify radar for the music workspace. */
 export function IdentifyFab({ ctl, bottom = 24 }: { ctl: IdentifyController; bottom?: number }) {
   return (
     <>

@@ -1,7 +1,7 @@
 import type { LibraryTrack } from '../stores/libraryStore';
 import { btPlayer } from '../native/btPlayer';
 import type { QueueItem } from '../stores/playerStore';
-import { YT_WEB_KEY } from './streamResolver';
+const YT_WEB_KEY = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
 
 export type YtmEntry = {
   videoId: string;

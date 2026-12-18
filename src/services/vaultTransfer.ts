@@ -5,27 +5,30 @@ function sanitize(name: string): string {
   return name.replace(/[^\w.\- ]+/g, '_').slice(0, 60) || 'download';
 }
 
-function extFor(uri: string, kind: 'audio' | 'video'): string {
-  const m = uri.match(/\.([a-z0-9]{2,5})(?:\?|$)/i);
-  if (m) return m[1].toLowerCase();
-  return kind === 'video' ? 'mp4' : 'mp3';
+const AUDIO_EXTENSIONS = new Set(['mp3', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'flac', 'weba']);
+
+function extFor(uri: string): string | null {
+  const m = uri.match(/\.([a-z0-9]{2,5})(?:[?#]|$)/i);
+  const ext = m?.[1]?.toLowerCase();
+  return ext && AUDIO_EXTENSIONS.has(ext) ? ext : null;
 }
 
 /**
- * Downloads a shared/resolved URL into the private Vault directory with
+ * Downloads a shared audio URL into the private Vault directory with
  * `File.downloadFileAsync` (+ idempotent guard so double-taps never duplicate).
  */
 export async function downloadToVaultFile(
   url: string,
   title: string,
-  kind: 'audio' | 'video' = 'video'
 ): Promise<Omit<VaultItem, 'addedAt'> | null> {
   try {
+    const extension = extFor(url);
+    if (!extension) return null;
     const dir = new Directory(Paths.document, 'vault');
     if (!dir.exists) dir.create({ intermediates: true });
 
     const id = hashId(url);
-    const filename = `${sanitize(title)}-${id.slice(0, 8)}.${extFor(url, kind)}`;
+    const filename = `${sanitize(title)}-${id.slice(0, 8)}.${extension}`;
     const dest = new File(dir, filename);
 
     const downloaded = await File.downloadFileAsync(url, dest, { idempotent: true });
@@ -37,7 +40,7 @@ export async function downloadToVaultFile(
       title,
       artist: 'Downloaded',
       durationMs: 0,
-      kind,
+      kind: 'audio',
     };
   } catch {
     return null;

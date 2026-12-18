@@ -53,7 +53,7 @@ export async function scanLibrary(): Promise<void> {
   const store = useLibrary.getState();
   store.setScanState('scanning');
   try {
-    const perm = await requestPermissionsAsync();
+    const perm = await requestPermissionsAsync(false, ['audio']);
     if (!perm.granted) {
       store.setScanState('error', 'Media library permission denied');
       return;
@@ -90,31 +90,5 @@ export async function scanLibrary(): Promise<void> {
     store.setTracks(tracks, excluded);
   } catch (e) {
     store.setScanState('error', e instanceof Error ? e.message : 'scan failed');
-  }
-}
-
-/** Local videos for the Video workspace / theater picker. */
-export async function scanVideos(limit = 200): Promise<
-  { id: string; uri: string; title: string; durationMs: number }[]
-> {
-  try {
-    const perm = await requestPermissionsAsync();
-    if (!perm.granted) return [];
-    const meta = await new Query()
-      .eq(AssetField.MEDIA_TYPE, MediaType.VIDEO)
-      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
-      .limit(limit)
-      .exeForMetadata();
-    const uris = await resolveUris(meta.map((m) => m.id));
-    return meta
-      .filter((m) => uris.has(m.id))
-      .map((m) => ({
-        id: m.id,
-        uri: uris.get(m.id) as string,
-        title: stripRipTags((m.filename ?? 'Video').replace(/\.[a-z0-9]+$/i, '')),
-        durationMs: m.duration ?? 0,
-      }));
-  } catch {
-    return [];
   }
 }

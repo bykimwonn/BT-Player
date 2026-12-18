@@ -8,7 +8,7 @@ import android.media.audiofx.Virtualizer
 import android.util.Log
 
 /**
- * Native DSP chain shared by music, Ghost Mode and video.
+ * Native DSP chain for music playback.
  *
  * Signal path (effects attach to one audio session in creation order):
  *   BassBoost → Virtualizer → LoudnessEnhancer → DynamicsProcessing
@@ -17,7 +17,7 @@ import android.util.Log
  *                                                        └─ limiter (−1.0 dB / 1 ms / 60 ms — always on)
  *
  * Attach targets: music/ghost → the service ExoPlayer's audioSessionId;
- * video/feed → session 0 (output mix). Exactly one target is active at a time.
+ * Audio playback attaches to its active Media3 session.
  */
 class DspEngine private constructor(private val context: Context) {
 

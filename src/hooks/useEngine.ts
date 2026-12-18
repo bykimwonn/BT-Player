@@ -2,8 +2,7 @@ import { useEffect, useRef } from 'react';
 import { btPlayer } from '../native/btPlayer';
 import { usePlayer, type QueueItem } from '../stores/playerStore';
 import { pushFft, updateKickAverage, getFft } from '../stores/fftStore';
-import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
-import { useVideo } from '../stores/videoStore';
+import { useSettings } from '../stores/settingsStore';
 import { pushHistory, regenerateAutoFavorites } from '../stores/playlistStore';
 import { applyOutputProfile, getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
 import { effectiveEqGains, effectiveVolumePercent, resetTrackAudioAnalysis, sampleAdaptiveEq, sampleTrackGain } from '../services/audioEnhancement';
@@ -28,19 +27,12 @@ export function useEngineBootstrap(): void {
       // A single bad listener must never take down app launch.
       console.warn('[BTPlayer] bootstrap subscribe failed', e);
     }
-    // Module 1 + 3: enable cookie persistence and push the persisted pool
-    // guardrails into native prefs before any feed activity.
     void btPlayer.webSessionInit().catch(() => {});
     void btPlayer.webSessionStatus()
-      .then((st) => {
-        const set = useSettings.getState().set;
-        if (st) {
-          set('youtubeConnected', !!st.youtube);
-        }
+      .then((status) => {
+        if (status) useSettings.getState().set('youtubeConnected', !!status.youtube);
       })
       .catch(() => {});
-    const poolCfg = useSettings.getState();
-    void btPlayer.poolConfigure(poolCfg.poolDataMode, poolCfg.poolTargetSize).catch(() => {});
     void btPlayer.getState().then((s) => {
       if (s && typeof s === 'object' && 'playing' in s) {
         usePlayer.getState().applyNativeState(s as never);
@@ -52,16 +44,6 @@ export function useEngineBootstrap(): void {
       engineStarted = false;
     };
   }, []);
-}
-
-// ENGINE 6: which surface owns the floating mini-window (theater vs feed)
-// so onPipAction remote buttons only drive ONE player.
-let pipOwner: 'theater' | 'feed' | null = null;
-export function setPipOwner(owner: 'theater' | 'feed' | null): void {
-  pipOwner = owner;
-}
-export function getPipOwner(): 'theater' | 'feed' | null {
-  return pipOwner;
 }
 
 let prevTrack: { id: string; durationMs: number } | null = null;
@@ -112,16 +94,14 @@ function subscribeAll(): () => void {
     })
   );
 
-  // DSP attach: music/ghost → ExoPlayer's own session; video → output mix (0).
+  // Attach DSP to the audio playback session.
   unsubs.push(
     btPlayer.onAudioSessionReady((e) => {
       const player = usePlayer.getState();
-      if (player.dspAttachedTo !== 'video') {
-        btPlayer.dspAttach(e.sessionId);
-        player.setAudioSession(e.sessionId);
-        player.setDspTarget('music');
-        pushDspSettings();
-      }
+      btPlayer.dspAttach(e.sessionId);
+      player.setAudioSession(e.sessionId);
+      player.setDspTarget('music');
+      pushDspSettings();
     })
   );
 
@@ -195,9 +175,6 @@ export function pushDspSettings(): void {
   applyOutputProfile(getCurrentOutputKind());
 }
 
-function presetGains(preset: string): number[] {
-  return DEFAULT_EQ[preset as keyof typeof DEFAULT_EQ] ?? DEFAULT_EQ.flat;
-}
 
 /** Play an audio queue through the native service (Music workspace / Ghost). */
 export function playAudioQueue(items: QueueItem[], startIndex: number, startPositionMs = 0): void {
@@ -220,20 +197,4 @@ export async function ensureVisualizer(): Promise<void> {
   } catch {
     /* visualizer unavailable — Stage shows the idle state */
   }
-}
-
-/** Ghost Mode: pause expo-video, hand the same URI to the native engine. */
-export function enterGhostMode(uri: string, title: string, artist: string, positionMs: number): void {
-  const v = useVideo.getState();
-  v.enterGhost(positionMs, uri);
-  playAudioQueue(
-    [{ id: `ghost:${uri}`, uri, title, artist, durationMs: 0 }],
-    0,
-    positionMs
-  );
-}
-
-export function exitGhostMode(): void {
-  useVideo.getState().exitGhost();
-  btPlayer.pause();
 }

@@ -16,7 +16,7 @@ export type VaultItem = {
   title: string;
   artist: string;
   durationMs: number;
-  kind: 'audio' | 'video';
+  kind: 'audio';
   addedAt: number;
 };
 

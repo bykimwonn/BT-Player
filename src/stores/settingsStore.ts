@@ -45,13 +45,11 @@ export type SettingsState = {
   autoScanOnLaunch: boolean;
 
   favorites: Record<string, true>;
-
-  // connected accounts (Module 1)
+  streamResolverUrl: string; // HTTPS audio-stream resolver for online music playlist matches
   youtubeConnected: boolean;
+  auddToken: string;
+  subtitleTargetLang: string; // preferred translation language for lyrics/captions
 
-  // rolling offline pool (Module 3)
-  poolDataMode: 'WIFI_AGGRESSIVE' | 'SMART_MOBILE' | 'WIFI_ONLY';
-  poolTargetSize: number; // 500 | 1000 | 2000 | 3000
   // dsp / eq
   activePreset: EQPresetId;
   customEq: number[]; // 10 gains, dB ±12
@@ -60,21 +58,6 @@ export type SettingsState = {
   preAmp: number; // 0–100
   nightCinema: boolean;
   limiterThresholdDb: number;
-  // video / theater
-  defaultSpeed: number; // 0.5–2.0
-  subtitleSyncSec: number; // −5..+5
-  pinchMode: 'fit' | 'fill';
-  doubleTapSeekSec: 5 | 10 | 15 | 30;
-  ghostRememberPosition: boolean;
-  // feed
-  streamResolverUrl: string;
-  auddToken: string; // ENGINE 5: AudD API key for 1-tap IDENTIFY (empty = anonymous)
-  translateEnabled: boolean; // ENGINE 4: TRANSLATE → EN toggle on HUD / feed
-  subtitleTargetLang: string; // ENGINE 4: ML Kit target (en default)
-  opensubKey: string; // ENGINE 4: OpenSubtitles Api-Key for auto .srt fetch
-  feedTopic: string;
-  /** User-added feed topics beyond the built-in TOPICS list. */
-  customFeedTopics: string[];
   /** Last playing track + position — powers the Home "continue" card. */
   lastSession: {
     id: string;
@@ -85,7 +68,6 @@ export type SettingsState = {
     positionMs: number;
     at: number;
   } | null;
-  prebufferCount: number; // default 2
   // vault
   vaultAuthEnabled: boolean;
   // anti-kill
@@ -155,11 +137,10 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       excludeStatus: true,
       autoScanOnLaunch: true,
       favorites: {},
-
+      streamResolverUrl: '',
       youtubeConnected: false,
-
-      poolDataMode: 'WIFI_AGGRESSIVE',
-      poolTargetSize: 3000,
+      auddToken: '',
+      subtitleTargetLang: 'en',
 
       activePreset: 'musungo',
       customEq: [...DEFAULT_EQ.custom],
@@ -169,21 +150,7 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       nightCinema: false,
       limiterThresholdDb: -1.0,
 
-      defaultSpeed: 1.0,
-      subtitleSyncSec: 0,
-      pinchMode: 'fit',
-      doubleTapSeekSec: 10,
-      ghostRememberPosition: true,
-
-      streamResolverUrl: '',
-      auddToken: '',
-      translateEnabled: false,
-      subtitleTargetLang: 'en',
-      opensubKey: '',
-      feedTopic: 'For You',
-      customFeedTopics: [],
       lastSession: null,
-      prebufferCount: 2,
 
       vaultAuthEnabled: true,
       autostartHintShown: false,
