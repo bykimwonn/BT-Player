@@ -188,8 +188,15 @@ jobs:
             echo "Android build-tools apksigner/aapt were not found"
             exit 1
           fi
-          "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
-          "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
+          if ! "$APKSIGNER" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-signature.txt" 2>&1; then
+            echo "::error title=APK signature validation::$(tr '\n' '|' < "$RUNNER_TEMP/apk-signature.txt" | head -c 3000)"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/apk-signature.txt"
+          if ! "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt" 2>&1; then
+            echo "::error title=APK package inspection::$(tr '\n' '|' < "$RUNNER_TEMP/apk-badging.txt" | head -c 3000)"
+            exit 1
+          fi
           head -n 8 "$RUNNER_TEMP/apk-badging.txt"
           if ! grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"; then
             echo "::error title=APK validation::Unexpected application package in APK"
@@ -234,6 +241,7 @@ jobs:
             if [ -f "$DETAIL" ]; then
               echo "=== $(basename "$DETAIL") ==="
               cat "$DETAIL"
+              echo "::error title=APK post-build detail::$(tr '\n' '|' < "$DETAIL" | head -c 3000)"
             fi
           done
           {
