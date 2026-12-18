@@ -202,7 +202,7 @@ jobs:
             echo "::error title=APK validation::Unexpected application package in APK"
             exit 1
           fi
-          EXPECTED_VERSION_CODE="$(node -p "require('./app.json').expo.android.versionCode")"
+          EXPECTED_VERSION_CODE="$(node -p "require('../app.json').expo.android.versionCode")"
           if ! grep -q "versionCode='$EXPECTED_VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"; then
             echo "::error title=APK validation::Expected versionCode $EXPECTED_VERSION_CODE, badging output was $(head -n 1 "$RUNNER_TEMP/apk-badging.txt")"
             exit 1
