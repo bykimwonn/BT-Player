@@ -257,7 +257,8 @@ jobs:
           "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
           head -n 8 "$RUNNER_TEMP/apk-badging.txt"
           grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "versionCode='2'" "$RUNNER_TEMP/apk-badging.txt"
+          EXPECTED_VERSION_CODE="$(node -p "require('./app.json').expo.android.versionCode")"
+          grep -q "versionCode='$EXPECTED_VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"
           {
             echo "### APK signature and package validation"
             echo '```text'
