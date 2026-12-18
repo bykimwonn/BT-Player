@@ -256,9 +256,15 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs "$APK" | tee "$RUNNER_TEMP/apk-signature.txt"
           "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt"
           head -n 8 "$RUNNER_TEMP/apk-badging.txt"
-          grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"
+          if ! grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"; then
+            echo "::error title=APK validation::Unexpected application package in APK"
+            exit 1
+          fi
           EXPECTED_VERSION_CODE="$(node -p "require('./app.json').expo.android.versionCode")"
-          grep -q "versionCode='$EXPECTED_VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"
+          if ! grep -q "versionCode='$EXPECTED_VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"; then
+            echo "::error title=APK validation::Expected versionCode $EXPECTED_VERSION_CODE, badging output was $(head -n 1 "$RUNNER_TEMP/apk-badging.txt")"
+            exit 1
+          fi
           {
             echo "### APK signature and package validation"
             echo '```text'
@@ -266,32 +272,41 @@ jobs:
             head -n 8 "$RUNNER_TEMP/apk-badging.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          touch "$RUNNER_TEMP/apk-validation-passed"
 
       - name: Collect build failure diagnostics
         if: always()
         env:
           GH_PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk" ]; then
-            echo "APK present - build succeeded, nothing to collect"
+          if [ -f "$RUNNER_TEMP/apk-validation-passed" ]; then
+            echo "APK build and package/signature validation passed"
             exit 0
           fi
           LOG="$RUNNER_TEMP/gradle.log"
-          if [ ! -f "$LOG" ]; then
-            echo "::error title=Build diagnostics::Gradle log was not created"
-            exit 1
-          fi
-          tail -n 180 "$LOG"
-          SUMMARY=$(grep -E '(^e: |e: file://|FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find|Unresolved reference|^> Task .* FAILED)' "$LOG" | tail -n 50 | tr '\n' '|' | tail -c 5000)
-          if [ -n "$SUMMARY" ]; then
-            echo "::error title=Gradle build failure::$SUMMARY"
+          if [ -f "$LOG" ]; then
+            tail -n 180 "$LOG"
+            SUMMARY=$(grep -E '(^e: |e: file://|FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find|Unresolved reference|^> Task .* FAILED)' "$LOG" | tail -n 50 | tr '\n' '|' | tail -c 5000)
+            if [ -n "$SUMMARY" ]; then
+              echo "::error title=Gradle build failure::$SUMMARY"
+            else
+              echo "::error title=Gradle build failure::$(tail -n 60 "$LOG" | tr '\n' '|' | tail -c 5000)"
+            fi
           else
-            echo "::error title=Gradle build failure::$(tail -n 60 "$LOG" | tr '\n' '|' | tail -c 5000)"
+            echo "::error title=Build diagnostics::Gradle log was not created"
           fi
+          for DETAIL in "$RUNNER_TEMP/apk-signature.txt" "$RUNNER_TEMP/apk-badging.txt"; do
+            if [ -f "$DETAIL" ]; then
+              echo "=== $(basename "$DETAIL") ==="
+              cat "$DETAIL"
+            fi
+          done
           {
             echo "### Build diagnostics"
             echo '```text'
-            tail -n 180 "$LOG"
+            if [ -f "$LOG" ]; then tail -n 180 "$LOG"; fi
+            if [ -f "$RUNNER_TEMP/apk-signature.txt" ]; then cat "$RUNNER_TEMP/apk-signature.txt"; fi
+            if [ -f "$RUNNER_TEMP/apk-badging.txt" ]; then cat "$RUNNER_TEMP/apk-badging.txt"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
