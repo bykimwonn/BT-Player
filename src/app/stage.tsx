@@ -105,7 +105,6 @@ export default function StageScreen() {
         },
         onPanResponderTerminate: () => setScrubPct(null),
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
   const fmtT = (ms: number) => {
@@ -158,13 +157,9 @@ export default function StageScreen() {
     const y = Math.max(0, lyricIdx * 34 - 70);
     lyricsScrollRef.current?.scrollTo({ y, animated: true });
   }, [lyricIdx, lyricsOpen]);
-  const preset = useSettings((s) => s.activePreset);
-
   useEffect(() => {
     void ensureVisualizer();
   }, []);
-
-  const musungo = preset === 'musungo';
 
   const shareTrack = () => {
     const msg = `${current?.title ?? 'BT Player'}${current?.artist ? ` — ${current.artist}` : ''}`;
@@ -209,7 +204,7 @@ export default function StageScreen() {
             </Text>
             <View style={styles.brandRuleRow}>
               <View style={styles.brandRuleL} />
-              <Text style={styles.brandTag}>{musungo ? 'MUSUNGO TUNED · FEEL THE MUSIC' : 'FEEL THE MUSIC'}</Text>
+              <Text style={styles.brandTag}>FEEL THE MUSIC</Text>
               <View style={styles.brandRuleR} />
             </View>
           </Animated.View>

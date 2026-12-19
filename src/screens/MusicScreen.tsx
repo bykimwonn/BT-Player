@@ -26,7 +26,6 @@ import { useYtm, type YtmPlaylist } from '../stores/ytmStore';
 import { fetchPlaylist, buildHybridQueue, parsePlaylistId, type YtmEntry } from '../services/ytm';
 import { PlaylistArranger } from '../components/PlaylistArranger';
 import { getPlaylists, upsertPlaylist, type Playlist } from '../stores/playlistStore';
-import { useIdentify, IdentifyRadar } from '../components/IdentifyFab';
 
 type Mode = 'ALL' | 'FAVORITES' | 'FOLDERS' | 'YTM' | 'PLAYLISTS';
 const MODES: { label: string; id: Mode }[] = [
@@ -49,7 +48,6 @@ export function MusicScreen() {
   const repeatMode = usePlayer((s) => s.repeatMode);
 
   const [query, setQuery] = useState('');
-  const identify = useIdentify();
   const [mode, setMode] = useState<Mode>('ALL');
   const [folder, setFolder] = useState<string | null>(null);
   const [folderMap, setFolderMap] = useState<Record<string, string> | null>(null);
@@ -417,7 +415,6 @@ export function MusicScreen() {
             <Ionicons name="close-circle" size={16} color={colors.textDim} />
           </Pressable>
         ) : null}
-        <IdentifyRadar ctl={identify} />
       </View>
 
       {/* §3 filter chips */}
@@ -454,14 +451,14 @@ export function MusicScreen() {
           </Text>
         </Pressable>
         <Pressable
-          style={[styles.chip, repeatMode === 1 && styles.chipAccent]}
-          onPress={() => void btPlayer.setRepeatMode(repeatMode === 1 ? 0 : 1)}
-          accessibilityRole="switch"
-          accessibilityState={{ checked: repeatMode === 1 }}
+          style={[styles.chip, repeatMode > 0 && styles.chipAccent]}
+          onPress={() => void btPlayer.setRepeatMode((repeatMode + 1) % 3)}
+          accessibilityRole="button"
+          accessibilityLabel="Change repeat mode"
         >
-          <Ionicons name="repeat" size={12} color={repeatMode === 1 ? colors.accent : colors.textDim} />
-          <Text style={[styles.chipText, repeatMode === 1 && styles.chipTextAccent]}>
-            {repeatMode === 1 ? 'REPEAT PLAYLIST ON' : repeatMode === 2 ? 'REPEAT ONE' : 'REPEAT PLAYLIST OFF'}
+          <Ionicons name={repeatMode === 2 ? 'repeat' : 'repeat-outline'} size={12} color={repeatMode > 0 ? colors.accent : colors.textDim} />
+          <Text style={[styles.chipText, repeatMode > 0 && styles.chipTextAccent]}>
+            {repeatMode === 1 ? 'REPEAT QUEUE' : repeatMode === 2 ? 'REPEAT TRACK' : 'REPEAT OFF'}
           </Text>
         </Pressable>
         <Pressable style={styles.chip} onPress={() => setStatsOpen(true)}>

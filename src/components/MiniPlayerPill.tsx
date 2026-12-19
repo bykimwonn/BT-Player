@@ -4,7 +4,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { colors, fonts, radius } from '../theme';
 import { usePlayer } from '../stores/playerStore';
-import { useSettings } from '../stores/settingsStore';
 import { btPlayer } from '../native/btPlayer';
 
 /**
@@ -14,7 +13,6 @@ import { btPlayer } from '../native/btPlayer';
 export function MiniPlayerPill() {
   const router = useRouter();
   const { current, playing, positionMs, durationMs } = usePlayer();
-  const musungo = useSettings((s) => s.activePreset === 'musungo');
   const [art, setArt] = useState<string | null>(null);
 
   const uri = current?.uri;
@@ -92,12 +90,6 @@ export function MiniPlayerPill() {
         <View style={styles.progressTrack}>
           <View style={[styles.progressFill, { width: `${progress * 100}%` }]} />
         </View>
-        {musungo ? (
-          <View style={styles.dspPill}>
-            <View style={styles.dspDot} />
-            <Text style={styles.dspPillText}>MUSUNGO TUNED • DSP ACTIVE</Text>
-          </View>
-        ) : null}
       </View>
     </Pressable>
   );
@@ -138,22 +130,6 @@ const styles = StyleSheet.create({
   },
   progressTrack: { height: 2, backgroundColor: colors.surfaceRaised },
   progressFill: { height: 2, backgroundColor: colors.accent },
-  dspPill: {
-    flexDirection: 'row',
-    alignSelf: 'center',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 7,
-    marginBottom: 8,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  dspDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.accent },
-  dspPillText: { fontFamily: fonts.mono, fontSize: 7.5, letterSpacing: 1.1, color: colors.accent },
   title: { color: colors.text, fontFamily: fonts.bodyBold, fontSize: 15 },
   artist: { color: colors.textDim, fontFamily: fonts.body, fontSize: 12, marginTop: 1 },
 });

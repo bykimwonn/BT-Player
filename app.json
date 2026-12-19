@@ -59,7 +59,6 @@
           "faceIDPermission": "Unlock The Vault with Face ID"
         }
       ],
-      "expo-brightness",
       "./plugins/withBTPlayerAndroid"
     ],
     "experiments": {

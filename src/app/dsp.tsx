@@ -3,7 +3,6 @@ import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-nat
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeIn } from 'react-native-reanimated';
 import { EqBands } from '../components/EqBands';
 import { RotaryKnob } from '../components/RotaryKnob';
 import { useSettings, DEFAULT_EQ, type EQPresetId } from '../stores/settingsStore';
@@ -13,6 +12,7 @@ import { pushDspSettings } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 const PRESETS: { id: EQPresetId; label: string }[] = [
+  { id: 'balanced', label: 'BALANCED + BASS' },
   { id: 'musungo', label: 'MUSUNGO SIGNATURE' },
   { id: 'amapiano', label: 'AMAPIANO / LOG DRUM' },
   { id: 'deepSub', label: 'DEEP SUB-BASS' },
@@ -83,17 +83,10 @@ export default function DspScreen() {
           ))}
         </ScrollView>
 
-        {s.activePreset === 'musungo' ? (
-          <Animated.View entering={FadeIn} style={styles.musungo}>
-            <Ionicons name="flash" size={14} color={colors.accent} />
-            <Text style={styles.musungoText}>MUSUNGO DSP TUNED · SUB-BASS 45% · WIDENER 40%</Text>
-          </Animated.View>
-        ) : null}
-
-        {device?.musungo ? (
+        {device?.name && device.name !== 'Unknown output' ? (
           <View style={styles.deviceChip}>
-            <Ionicons name="bluetooth" size={13} color={colors.cyan} />
-            <Text style={styles.deviceText}>{device.name.toUpperCase()} CONNECTED</Text>
+            <Ionicons name={device.isBluetooth ? 'bluetooth' : 'volume-high-outline'} size={13} color={colors.cyan} />
+            <Text style={styles.deviceText}>{device.name.toUpperCase()} · {device.isBluetooth ? 'BLUETOOTH' : 'ACTIVE OUTPUT'}</Text>
           </View>
         ) : null}
 
@@ -236,18 +229,6 @@ const styles = StyleSheet.create({
   presetOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   presetText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: colors.textDim },
   presetTextOn: { color: colors.accent },
-  musungo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  musungoText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.accent },
   deviceChip: {
     flexDirection: 'row',
     alignItems: 'center',

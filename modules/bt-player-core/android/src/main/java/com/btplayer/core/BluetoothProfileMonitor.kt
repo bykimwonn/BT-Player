@@ -6,24 +6,16 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 
 /**
- * Watches audio output devices. Connected devices whose names match the
- * Musungo Force-One protocol keywords (Musungo / Force One / Cicada / Nesty)
- * raise [Listener.onMusungoDevice] so JS can arm the Musungo Signature preset.
- * Builtin-speaker transitions drive the Phone Speaker Safe shelf.
+ * Watches Android audio-route changes and reports the active output name/type.
+ * A true `connected` flag is emitted only for a newly-added Bluetooth route,
+ * allowing JS to resume audio only for devices the user explicitly selected.
  */
 class BluetoothProfileMonitor(private val context: Context) {
 
   interface Listener {
-    fun onMusungoDevice(name: String)
-    fun onOutputDeviceChanged(name: String, isBuiltinSpeaker: Boolean, isBluetooth: Boolean)
-  }
-
-  companion object {
-    const val TAG = "BtProfileMonitor"
-    private val KEYWORDS = Regex("musungo|force one|forceone|cicada|nesty", RegexOption.IGNORE_CASE)
+    fun onOutputDeviceChanged(name: String, isBuiltinSpeaker: Boolean, isBluetooth: Boolean, connected: Boolean)
   }
 
   var listener: Listener? = null
@@ -31,21 +23,13 @@ class BluetoothProfileMonitor(private val context: Context) {
 
   private val callback = object : AudioDeviceCallback() {
     override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-      addedDevices.forEach { reportAdded(it) }
-      emitCurrent()
+      val current = currentOutput()
+      val justConnected = addedDevices.firstOrNull { it.id == current?.id && isBluetoothType(it.type) }
+      emitCurrent(connectedDevice = justConnected)
     }
 
     override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
       emitCurrent()
-    }
-  }
-
-  private fun reportAdded(device: AudioDeviceInfo) {
-    if (!device.isSink) return
-    val name = device.productName?.toString() ?: return
-    if (KEYWORDS.containsMatchIn(name)) {
-      Log.i(TAG, "Musungo Force-One device connected: $name")
-      listener?.onMusungoDevice(name)
     }
   }
 
@@ -66,27 +50,32 @@ class BluetoothProfileMonitor(private val context: Context) {
 
   fun currentOutput(): AudioDeviceInfo? {
     val am = context.getSystemService(AudioManager::class.java)
-    return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-      .firstOrNull { it.isSink && isPrimaryOutput(it) }
+    val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+      .filter { it.isSink && isPrimaryOutput(it) }
+    // Android always reports the built-in speaker as available; prefer a
+    // connected external route so device naming and per-headset profiles work.
+    return outputs.firstOrNull { isBluetoothType(it.type) }
+      ?: outputs.firstOrNull { isWiredOrUsb(it.type) }
+      ?: outputs.firstOrNull()
   }
 
   fun currentOutputInfo(): Map<String, Any?> {
     val device = currentOutput()
-    val name = device?.productName?.toString() ?: "Unknown output"
     return mapOf(
-      "name" to name,
+      "name" to (device?.productName?.toString() ?: "Unknown output"),
       "isBuiltinSpeaker" to (device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER),
       "isBluetooth" to isBluetoothType(device?.type),
-      "musungo" to (device?.productName?.toString()?.let { KEYWORDS.containsMatchIn(it) } ?: false)
+      "connected" to false
     )
   }
 
-  private fun emitCurrent() {
-    val info = currentOutputInfo()
+  private fun emitCurrent(connectedDevice: AudioDeviceInfo? = null) {
+    val device = currentOutput()
     listener?.onOutputDeviceChanged(
-      info["name"] as String,
-      info["isBuiltinSpeaker"] as Boolean,
-      info["isBluetooth"] as Boolean
+      device?.productName?.toString() ?: "Unknown output",
+      device?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+      isBluetoothType(device?.type),
+      connectedDevice != null && connectedDevice.id == device?.id
     )
   }
 
@@ -103,6 +92,12 @@ class BluetoothProfileMonitor(private val context: Context) {
       t == AudioDeviceInfo.TYPE_USB_HEADSET ||
       t == AudioDeviceInfo.TYPE_USB_DEVICE
   }
+
+  private fun isWiredOrUsb(type: Int): Boolean =
+    type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+      type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+      type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+      type == AudioDeviceInfo.TYPE_USB_DEVICE
 
   private fun isBluetoothType(type: Int?): Boolean = when (type) {
     AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,

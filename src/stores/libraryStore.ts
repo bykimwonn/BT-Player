@@ -11,6 +11,17 @@ const loadRemoved = (): string[] => {
   }
 };
 
+function loadCachedTracks(): LibraryTrack[] {
+  try {
+    const parsed = JSON.parse(mmkv.getString('tracks-v1') ?? '[]') as LibraryTrack[];
+    if (!Array.isArray(parsed)) return [];
+    const removed = new Set(loadRemoved());
+    return parsed.filter((track) => track && typeof track.id === 'string' && typeof track.uri === 'string' && !removed.has(track.id));
+  } catch {
+    return [];
+  }
+}
+
 export type LibraryTrack = {
   id: string;
   uri: string;
@@ -40,18 +51,22 @@ type LibraryState = {
 };
 
 export const useLibrary = create<LibraryState>((set) => ({
-  tracks: [],
+  tracks: loadCachedTracks(),
   scanState: 'idle',
   excludedCount: 0,
   scanError: null,
   removedIds: loadRemoved(),
   setTracks: (tracks, excludedCount) =>
-    set((s) => ({
-      tracks: tracks.filter((t) => !s.removedIds.includes(t.id)),
-      excludedCount,
-      scanState: 'done',
-      scanError: null,
-    })),
+    set((s) => {
+      const removed = new Set(s.removedIds);
+      const visibleTracks = tracks.filter((t) => !removed.has(t.id));
+      try {
+        mmkv.set('tracks-v1', JSON.stringify(visibleTracks));
+      } catch {
+        // Keep the in-memory scan result even if storage is full.
+      }
+      return { tracks: visibleTracks, excludedCount, scanState: 'done', scanError: null };
+    }),
   setScanState: (scanState, scanError = null) => set({ scanState, scanError }),
   removeTrack: (id) =>
     set((s) => {

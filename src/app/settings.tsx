@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { colors, fonts, radius, THEMES, type ThemeId } from '../theme';
 import { useSettings, EQ_LABELS } from '../stores/settingsStore';
-import { btPlayer, type AntiKillStatus } from '../native/btPlayer';
+import { btPlayer, type AntiKillStatus, type OutputDevice } from '../native/btPlayer';
 import { clearWaveformCache } from '../services/waveformCache';
 import { AuthWebView } from '../components/AuthWebView';
 
@@ -53,6 +53,7 @@ export default function SettingsScreen() {
   const [cacheCleared, setCacheCleared] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const [youtubeConnected, setYoutubeConnected] = useState(false);
+  const [currentOutput, setCurrentOutput] = useState<OutputDevice | null>(null);
 
   const refreshYoutubeMusic = useCallback(async () => {
     try {
@@ -67,7 +68,33 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     void refreshYoutubeMusic();
+    let alive = true;
+    void btPlayer.getOutputDevice().then((device) => {
+      if (alive) setCurrentOutput(device);
+    }).catch(() => {});
+    const subscription = btPlayer.onOutputDeviceChanged((device) => setCurrentOutput(device));
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
   }, [refreshYoutubeMusic]);
+
+  const currentDeviceIsEnabled = !!currentOutput?.name && s.autoPlayDevices.some(
+    (name) => name.trim().toLocaleLowerCase() === currentOutput.name.trim().toLocaleLowerCase()
+  );
+
+  const setCurrentDeviceAutoPlay = async (enabled: boolean) => {
+    const name = currentOutput?.name.trim();
+    if (!name) return;
+    if (enabled) {
+      const permission = await btPlayer.requestBluetoothPermission().catch(() => ({ granted: false }));
+      if (!permission.granted) return;
+    }
+    const devices = s.autoPlayDevices.filter(
+      (item) => item.trim().toLocaleLowerCase() !== name.toLocaleLowerCase()
+    );
+    s.set('autoPlayDevices', enabled ? [...devices, name] : devices);
+  };
 
   const refreshAntiKill = useCallback(async () => {
     try {
@@ -108,10 +135,22 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
-          <Row label="Adaptive sound" hint="Auto-tune bass & width for speaker / Bluetooth / wired">
+          <Row label="Adaptive sound" hint="Conservative output profiles; learned per device and stored on this phone">
             <Switch
               value={s.adaptiveSound}
               onValueChange={(v) => s.set('adaptiveSound', v)}
+              trackColor={{ true: colors.accent, false: colors.surfaceRaised }}
+              thumbColor={colors.text}
+            />
+          </Row>
+          <Row
+            label="Bluetooth auto-play"
+            hint={currentOutput?.isBluetooth ? `Resume when ${currentOutput.name} connects` : 'Connect a Bluetooth audio device to choose it'}
+          >
+            <Switch
+              value={currentDeviceIsEnabled}
+              onValueChange={setCurrentDeviceAutoPlay}
+              disabled={!currentOutput?.isBluetooth || !currentOutput.name || currentOutput.name === 'Unknown output'}
               trackColor={{ true: colors.accent, false: colors.surfaceRaised }}
               thumbColor={colors.text}
             />
@@ -225,7 +264,7 @@ export default function SettingsScreen() {
           </Pressable>
         </Section>
 
-        <Section title="AUDIO STREAMING & IDENTIFICATION" icon="musical-notes-outline">
+        <Section title="AUDIO STREAMING" icon="musical-notes-outline">
           <Row label="Online audio resolver" hint="Optional HTTPS service for streaming missing tracks from YouTube Music playlists.">
             <View />
           </Row>
@@ -238,18 +277,6 @@ export default function SettingsScreen() {
             autoCapitalize="none"
             autoCorrect={false}
             keyboardType="url"
-          />
-          <Row label="AudD API token" hint="Optional token for identifying songs captured through the microphone.">
-            <View />
-          </Row>
-          <TextInput
-            style={styles.input}
-            value={s.auddToken}
-            onChangeText={(v) => s.set('auddToken', v)}
-            placeholder="AudD api_token (optional)"
-            placeholderTextColor={colors.textFaint}
-            autoCapitalize="none"
-            autoCorrect={false}
           />
         </Section>
 

@@ -3,14 +3,11 @@ package com.btplayer.core
 import android.Manifest
 import android.content.ComponentName
 import android.util.Log
-import com.google.mlkit.common.model.DownloadConditions
-import com.google.mlkit.nl.translate.TranslatorOptions
 import java.net.HttpURLConnection
 import java.net.URL
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -26,7 +23,7 @@ import org.json.JSONObject
 
 /**
  * BT Player native core: unified playback engine, DSP chain, FFT visualizer,
- * Musungo Force-One device monitoring, anti-kill helpers and the share-sheet
+ * Bluetooth route monitoring, anti-kill helpers and the share-sheet
  * receiver.
  */
 class BtPlayerCoreModule : Module() {
@@ -53,10 +50,8 @@ class BtPlayerCoreModule : Module() {
       "onAudioSessionReady",
       "onFft",
       "onVisualizerError",
-      "onMusungoDevice",
       "onOutputDeviceChanged",
-      "onShareText",
-      "onLiveCaption"
+      "onShareText"
     )
 
     OnCreate {
@@ -69,8 +64,7 @@ class BtPlayerCoreModule : Module() {
         Log.e("BtPlayerCore", "installCrashHandler failed", t)
       }
       try {
-        // Remove legacy video-pool work and downloaded clips when upgrading from
-        // a build that still shipped the feed/offline-video feature.
+        // Remove leftovers from retired features during upgrade.
         runCatching { WorkManager.getInstance(context).cancelUniqueWork("pool_refill") }
         runCatching { WorkManager.getInstance(context).cancelUniqueWork("pool_periodic") }
         runCatching {
@@ -84,6 +78,7 @@ class BtPlayerCoreModule : Module() {
             ?.forEach { it.delete() }
         }
         runCatching { context.deleteDatabase("rolling_feed_pool.db") }
+        runCatching { java.io.File(context.cacheDir, "identify_capture.wav").delete() }
         runCatching {
           context.getSharedPreferences("bt_pool_prefs", android.content.Context.MODE_PRIVATE)
             .edit().clear().apply()
@@ -260,6 +255,16 @@ class BtPlayerCoreModule : Module() {
       )
     }
 
+    AsyncFunction("requestBluetoothPermission") { promise: Promise ->
+      if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+        promise.resolve(mapOf("granted" to true))
+      } else {
+        Permissions.askForPermissionsWithPermissionsManager(
+          appContext.permissions, promise, Manifest.permission.BLUETOOTH_CONNECT
+        )
+      }
+    }
+
     // endregion
 
     // region waveform
@@ -277,7 +282,7 @@ class BtPlayerCoreModule : Module() {
         "name" to "Unknown output",
         "isBuiltinSpeaker" to false,
         "isBluetooth" to false,
-        "musungo" to false
+        "connected" to false
       )
     }
 
@@ -303,147 +308,6 @@ class BtPlayerCoreModule : Module() {
     // region engines 2-6 (native)
 
   val telemetryStore by lazy { TelemetryStore(context) }
-
-  // Live-caption state (ENGINE 4 Mode B)
-  var speechRecognizer: android.speech.SpeechRecognizer? = null
-  var liveTranslateActive = false
-  var liveSourceLang = "en"
-
-  fun mlkitOptions(source: String, target: String): TranslatorOptions {
-    val src = if (source.isBlank()) "en" else source
-    val tgt = if (target.isBlank()) "en" else target
-    return TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
-  }
-
-  fun liveIntent(): Intent =
-    Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-      putExtra(
-        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-      )
-      if (liveSourceLang.isNotBlank()) {
-        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, liveSourceLang)
-      }
-      putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-      putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-    }
-
-  fun restartListening(delayMs: Long) {
-    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-      if (liveTranslateActive) {
-        try { speechRecognizer?.startListening(liveIntent()) } catch (_: Throwable) {}
-      }
-    }, delayMs)
-  }
-
-  fun dispatchLive(original: String) {
-    if (original.isBlank()) return
-    try {
-      val src = if (liveSourceLang.isNotBlank()) {
-        liveSourceLang
-      } else {
-        try {
-          val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
-          val lang = com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(original))
-          id.close()
-          if (lang == "und") "" else lang
-        } catch (t: Throwable) {
-          ""
-        }
-      }
-      if (src.isBlank()) {
-        sendEvent(
-          "onLiveCaption",
-          mapOf("type" to "caption", "original" to original, "translated" to "")
-        )
-        return
-      }
-      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(src, "en"))
-      translator.translate(original)
-        .addOnSuccessListener { translated ->
-          sendEvent(
-            "onLiveCaption",
-            mapOf("type" to "caption", "original" to original, "translated" to translated)
-          )
-          translator.close()
-        }
-        .addOnFailureListener {
-          sendEvent(
-            "onLiveCaption",
-            mapOf("type" to "caption", "original" to original, "translated" to "")
-          )
-          translator.close()
-        }
-    } catch (t: Throwable) {
-      sendEvent(
-        "onLiveCaption",
-        mapOf("type" to "caption", "original" to original, "translated" to "")
-      )
-    }
-  }
-
-  val liveListener = object : android.speech.RecognitionListener {
-    override fun onPartialResults(partialResults: Bundle?) {
-      val list =
-        partialResults?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
-      list?.firstOrNull()?.let { dispatchLive(it) }
-    }
-
-    override fun onResults(results: Bundle?) {
-      val list = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)
-      list?.firstOrNull()?.let { dispatchLive(it) }
-      if (liveTranslateActive) restartListening(150)
-    }
-
-    override fun onError(error: Int) {
-      if (liveTranslateActive) restartListening(500)
-    }
-
-    override fun onReadyForSpeech(params: Bundle?) {}
-    override fun onBeginningOfSpeech() {}
-    override fun onRmsChanged(rmsdB: Float) {}
-    override fun onBufferReceived(buffer: ByteArray?) {}
-    override fun onEndOfSpeech() {}
-    override fun onEvent(eventType: Int, params: Bundle?) {}
-  }
-
-  fun startLiveTranslate(source: String): String {
-    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
-      androidx.core.content.ContextCompat.checkSelfPermission(
-        context, android.Manifest.permission.RECORD_AUDIO
-      )
-    if (!granted) return "denied"
-    liveSourceLang = if (source.isBlank()) "en" else source
-    android.os.Handler(android.os.Looper.getMainLooper()).post {
-      try {
-        speechRecognizer?.destroy()
-        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(context)) {
-          sendEvent("onLiveCaption", mapOf("type" to "unavailable"))
-          return@post
-        }
-        liveTranslateActive = true
-        val r = android.speech.SpeechRecognizer.createSpeechRecognizer(context)
-        speechRecognizer = r
-        r.setRecognitionListener(liveListener)
-        r.startListening(liveIntent())
-      } catch (t: Throwable) {
-        sendEvent(
-          "onLiveCaption",
-          mapOf("type" to "error", "message" to (t.message ?: "speech unavailable"))
-        )
-      }
-    }
-    return "ok"
-  }
-
-  fun stopLiveTranslate(): String {
-    liveTranslateActive = false
-    android.os.Handler(android.os.Looper.getMainLooper()).post {
-      try { speechRecognizer?.destroy() } catch (_: Throwable) {}
-      speechRecognizer = null
-    }
-    return "ok"
-  }
 
   fun writeSidecar(parentUri: String, fileName: String, text: String): String {
     if (android.os.Build.VERSION.SDK_INT < 29) return ""
@@ -494,72 +358,6 @@ class BtPlayerCoreModule : Module() {
       Log.w("BTPModule", "sidecar save failed", t)
       ""
     }
-  }
-
-  fun wavHeader(rate: Int, dataLen: Int): ByteArray {
-    val h = java.io.ByteArrayOutputStream(44)
-    fun str(v: String) { h.write(v.toByteArray(Charsets.US_ASCII)) }
-    fun u32(v: Int) {
-      h.write(v and 0xff); h.write((v shr 8) and 0xff)
-      h.write((v shr 16) and 0xff); h.write((v shr 24) and 0xff)
-    }
-    fun u16(v: Int) { h.write(v and 0xff); h.write((v shr 8) and 0xff) }
-    str("RIFF"); u32(36 + dataLen); str("WAVE")
-    str("fmt "); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16)
-    str("data"); u32(dataLen)
-    return h.toByteArray()
-  }
-
-  fun captureIdentifyWav(seconds: Double): String {
-    val rate = 16000
-    val durMs = (seconds.coerceIn(3.0, 12.0) * 1000).toLong()
-    val minBuf = android.media.AudioRecord.getMinBufferSize(
-      rate,
-      android.media.AudioFormat.CHANNEL_IN_MONO,
-      android.media.AudioFormat.ENCODING_PCM_16BIT
-    )
-    if (minBuf <= 0) return ""
-    val rec = try {
-      android.media.AudioRecord(
-        android.media.MediaRecorder.AudioSource.MIC,
-        rate,
-        android.media.AudioFormat.CHANNEL_IN_MONO,
-        android.media.AudioFormat.ENCODING_PCM_16BIT,
-        maxOf(minBuf, 8192)
-      )
-    } catch (t: Throwable) { return "" }
-    if (rec.state != android.media.AudioRecord.STATE_INITIALIZED) {
-      rec.release()
-      return ""
-    }
-    val totalSamples = (rate * durMs / 1000).toInt()
-    val outFile = java.io.File(context.cacheDir, "identify_capture.wav")
-    var samplesRead = 0
-    try {
-      rec.startRecording()
-      java.io.FileOutputStream(outFile).use { fos ->
-        fos.write(ByteArray(44))
-        val buf = ByteArray(4096)
-        while (samplesRead < totalSamples) {
-          val want = minOf(buf.size, (totalSamples - samplesRead) * 2)
-          val n = rec.read(buf, 0, want)
-          if (n <= 0) break
-          fos.write(buf, 0, n)
-          samplesRead += n / 2
-        }
-      }
-      java.io.RandomAccessFile(outFile, "rw").use { raf ->
-        raf.seek(0)
-        raf.write(wavHeader(rate, samplesRead * 2))
-      }
-    } catch (t: Throwable) {
-      Log.w("BTPModule", "capture failed", t)
-      return ""
-    } finally {
-      try { rec.stop() } catch (_: Throwable) {}
-      rec.release()
-    }
-    return if (samplesRead > 0) outFile.absolutePath else ""
   }
 
   /** MediaStore title/artist edit for the audio library. */
@@ -818,66 +616,6 @@ class BtPlayerCoreModule : Module() {
     }
   }
 
-  // ── ENGINE 5: ambient audio identification capture ──
-
-  AsyncFunction("identifyCaptureMic") { seconds: Double ->
-    val granted = android.content.pm.PackageManager.PERMISSION_GRANTED ==
-      androidx.core.content.ContextCompat.checkSelfPermission(
-        context, android.Manifest.permission.RECORD_AUDIO
-      )
-    if (granted) captureIdentifyWav(seconds) else "denied"
-  }
-
-  // ── ENGINE 4: ML Kit on-device translation ──
-  AsyncFunction("translatePrepare") { source: String, target: String ->
-    try {
-      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
-      try {
-        // Task<Void>: await throws on failure (caught below -> "fail").
-        com.google.android.gms.tasks.Tasks.await(
-          translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-        )
-        "ok"
-      } finally {
-        translator.close()
-      }
-    } catch (t: Throwable) {
-      "fail"
-    }
-  }
-
-  AsyncFunction("translateText") { text: String, source: String, target: String ->
-    try {
-      val translator = com.google.mlkit.nl.translate.Translation.getClient(mlkitOptions(source, target))
-      try {
-        com.google.android.gms.tasks.Tasks.await(translator.translate(text))
-      } finally {
-        translator.close()
-      }
-    } catch (t: Throwable) {
-      ""
-    }
-  }
-
-  AsyncFunction("translateDetect") { text: String ->
-    try {
-      val id = com.google.mlkit.nl.languageid.LanguageIdentification.getClient()
-      try {
-        com.google.android.gms.tasks.Tasks.await(id.identifyLanguage(text))
-      } finally {
-        id.close()
-      }
-    } catch (t: Throwable) {
-      "und"
-    }
-  }
-
-  AsyncFunction("liveTranslateStart") { source: String -> startLiveTranslate(source) }
-
-  AsyncFunction("liveTranslateStop") { stopLiveTranslate() }
-
-  // endregion
-
   // region share receiver
 
     AsyncFunction<String?>("getSharedText") { pendingShareText }
@@ -1126,14 +864,14 @@ class BtPlayerCoreModule : Module() {
   }
 
   private val monitorListener = object : BluetoothProfileMonitor.Listener {
-    override fun onMusungoDevice(name: String) = sendEvent("onMusungoDevice", mapOf("name" to name))
-    override fun onOutputDeviceChanged(name: String, isBuiltinSpeaker: Boolean, isBluetooth: Boolean) =
+    override fun onOutputDeviceChanged(name: String, isBuiltinSpeaker: Boolean, isBluetooth: Boolean, connected: Boolean) =
       sendEvent(
         "onOutputDeviceChanged",
         mapOf(
           "name" to name,
           "isBuiltinSpeaker" to isBuiltinSpeaker,
-          "isBluetooth" to isBluetooth
+          "isBluetooth" to isBluetooth,
+          "connected" to connected
         )
       )
   }

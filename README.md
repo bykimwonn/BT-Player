@@ -21,21 +21,17 @@ Kotlin (modules/bt-player-core)
  ├─ DspEngine             BassBoost → Virtualizer → LoudnessEnhancer → DynamicsProcessing
  │                          (10-band post-EQ, MBC stage, limiter −1.0 dB / 1 ms / 60 ms)
  ├─ VisualizerBridge      android.media.audiofx.Visualizer → 64 log bins, 0–255
- ├─ BluetoothProfileMonitor  Musungo / Force One / Cicada / Nesty auto-profile
+ ├─ BluetoothProfileMonitor  named output detection + selected-device auto-play
  ├─ AntiKillEngine        battery / notifications / MIUI-HyperOS autostart status + Fix Now
  ├─ WaveformDecoder       MediaExtractor + MediaCodec PCM RMS → scrubber bars
  └─ PlaybackActionReceiver  notification transport actions
 ```
 
-### Why no three.js / expo-gl?
+### Visualizer and bundle size
 
-The spec called for a 60 fps FFT-driven 3D visualizer. The Stage is rendered as
-**one Skia surface** (SkSL runtime shaders + Reanimated-driven paths) instead of a
-separate WebGL layer: a single composited surface avoids the texture hand-off
-between `expo-gl` and React Native views that costs frames on budget hardware
-(Redmi 14C), keeps the disc/terrain/ribbon/VU on the same vsync clock as the UI,
-and lets FFT uniforms update without re-rendering React. `expo-gl` and `three`
-remain installed but are intentionally unused by the visualizer.
+The Stage visualizer uses one Skia surface (SkSL shaders and Reanimated paths)
+so FFT-driven graphics stay on the native UI rendering path. The unused WebGL
+packages were removed to reduce the installed app and JavaScript bundle size.
 
 ## Audio pipeline
 
@@ -43,16 +39,22 @@ BT Player is an audio player. The former Video and Feed workspaces, Theater rout
 video surface/engine, picture-in-picture controls, rolling offline-video pool,
 video subscriptions and related native dependencies have been removed. Native
 Media3 playback explicitly disables video tracks; audio playback, local music,
-YouTube Music playlist import, audio identification, lyrics, DSP, caching and the
-biometric audio Vault remain supported. During upgrade from an older build, the
+YouTube Music playlist import, lyrics, DSP, caching and the biometric audio Vault
+remain supported. The unused on-device translation/download engine and microphone
+song-identification pipeline have also been removed, including their native ML
+models and settings. During upgrade from an older build, the
 app cancels the former pool's scheduled jobs and removes its app-owned offline
 video files/database without touching the audio Vault.
 
 - **Music** → `BTPlaybackService` (Media3 ExoPlayer in a `mediaPlayback`
   foreground service, `stopWithTask=false`); DSP attaches to its audio session.
 - **Crossfade** is an equal-power volume envelope across the gapless boundary.
-- **Musungo Force One protocol**: matching Bluetooth device names arm the locked
-  Musungo Signature preset and the `MUSUNGO DSP TUNED` badge.
+- **Bluetooth auto-play**: only devices explicitly enabled in Settings resume the
+  current queue or last session; connections never interrupt active playback.
+- **Adaptive output profiles**: a new output gets a conservative speaker,
+  Bluetooth, or wired profile keyed by its reported name and cached locally. The
+  default EQ is Balanced + Bass, not a vendor-specific curve. No guessed online
+  frequency-response data is applied to unknown devices.
 
 ## Build (GitHub Actions)
 

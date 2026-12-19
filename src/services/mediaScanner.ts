@@ -23,11 +23,17 @@ function parseName(filename: string): { title: string; artist: string } {
   return { artist: 'Unknown Artist', title: stripRipTags(base) };
 }
 
-async function resolveUris(ids: string[]): Promise<Map<string, string>> {
+async function resolveUris(ids: string[], currentTracks: LibraryTrack[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const CONCURRENCY = 12;
-  for (let i = 0; i < ids.length; i += CONCURRENCY) {
-    const batch = ids.slice(i, i + CONCURRENCY);
+  const existing = new Map(currentTracks.map((track) => [track.id, track.uri]));
+  const missing = ids.filter((id) => {
+    const uri = existing.get(id);
+    if (uri) out.set(id, uri);
+    return !uri;
+  });
+  const CONCURRENCY = 20;
+  for (let i = 0; i < missing.length; i += CONCURRENCY) {
+    const batch = missing.slice(i, i + CONCURRENCY);
     const uris = await Promise.all(
       batch.map((id) =>
         new Asset(id)
@@ -49,7 +55,17 @@ async function resolveUris(ids: string[]): Promise<Map<string, string>> {
  * resolution → store. Nothing shorter than the configured minimum, nothing on
  * the exclusion list, ever reaches the queue.
  */
-export async function scanLibrary(): Promise<void> {
+let scanInFlight: Promise<void> | null = null;
+
+export function scanLibrary(): Promise<void> {
+  if (scanInFlight) return scanInFlight;
+  scanInFlight = performLibraryScan().finally(() => {
+    scanInFlight = null;
+  });
+  return scanInFlight;
+}
+
+async function performLibraryScan(): Promise<void> {
   const store = useLibrary.getState();
   store.setScanState('scanning');
   try {
@@ -82,7 +98,7 @@ export async function scanLibrary(): Promise<void> {
       });
 
     const { accepted, excluded } = gatekeep(raw, currentGatekeeperOpts());
-    const uris = await resolveUris(accepted.map((t) => t.id));
+    const uris = await resolveUris(accepted.map((t) => t.id), store.tracks);
     const tracks: LibraryTrack[] = accepted
       .filter((t) => uris.has(t.id))
       .map((t) => ({ ...t, uri: uris.get(t.id) as string }));

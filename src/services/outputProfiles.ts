@@ -1,24 +1,14 @@
-/**
- * Adaptive Output engine.
- *
- * Research basis (Android audio best practice):
- *  • Builtin speakers are small full-range drivers — sub-bass causes port
- *    noise/rattle and eats headroom, so we high-pass (cut subBass) and cap
- *    preAmp; stereo width is meaningless on one driver (widener → low).
- *  • A2DP Bluetooth typically rolls off below ~60 Hz (small buds + codec
- *    staging) and can sound narrow — gentle sub-bass lift + width lift.
- *  • Wired headphones/USB are generally neutral — leave the user's chain
- *    untouched.
- *
- * Profiles only write the non-EQ knobs (subBass/widener/preAmp) and only
- * when `adaptiveSound` is enabled; the user's EQ curve is never modified.
- * Every device change re-derives the knobs from the user's stored base, so
- * turning the toggle off (or editing knobs) is always one action away.
- */
 import { btPlayer } from '../native/btPlayer';
 import { useSettings } from '../stores/settingsStore';
 
 export type OutputKind = 'speaker' | 'bluetooth' | 'wired';
+
+type DeviceAudioProfile = {
+  kind: OutputKind;
+  bassOffset: number;
+  widthOffset: number;
+  updatedAt: number;
+};
 
 export function kindFromEvent(e: {
   isBuiltinSpeaker?: boolean;
@@ -30,31 +20,48 @@ export function kindFromEvent(e: {
 }
 
 let currentKind: OutputKind = 'wired';
+let currentDeviceName = 'Unknown output';
 
 export function getCurrentOutputKind(): OutputKind {
   return currentKind;
 }
 
+const normalizeName = (name: string) => name.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
 const clamp = (v: number) => Math.max(0, Math.min(100, v));
 
-/** Apply (or re-apply) the profile for a device kind. Safe to call often. */
-export function applyOutputProfile(kind: OutputKind): void {
+/**
+ * Derive conservative defaults when Android first reports an output, then cache
+ * them locally under the output's product name. We do not guess a model's FR
+ * curve from a web search: unknown headphones get a slight bass foundation,
+ * phone speakers get restrained bass, and wired output stays neutral.
+ */
+function getOrCreateProfile(name: string, kind: OutputKind): DeviceAudioProfile {
+  const settings = useSettings.getState();
+  const key = normalizeName(name) || kind;
+  const cached = settings.deviceAudioProfiles[key];
+  if (cached) return cached;
+
+  const speakerLike = kind === 'speaker' || /speaker|soundbar|homepod|nest audio/i.test(name);
+  const profile: DeviceAudioProfile = {
+    kind,
+    bassOffset: speakerLike ? -22 : kind === 'bluetooth' ? 10 : 0,
+    widthOffset: speakerLike ? -15 : kind === 'bluetooth' ? 8 : 0,
+    updatedAt: Date.now(),
+  };
+  settings.set('deviceAudioProfiles', { ...settings.deviceAudioProfiles, [key]: profile });
+  return profile;
+}
+
+/** Apply output-specific adjustments without replacing the selected EQ curve. */
+export function applyOutputProfile(kind: OutputKind, name = currentDeviceName): void {
   currentKind = kind;
+  currentDeviceName = name || 'Unknown output';
   const s = useSettings.getState();
   if (!s.adaptiveSound) return;
 
-  const baseSub = Number(s.subBass) || 0;
-  const baseWid = Number(s.widener) || 0;
-  const basePre = Number(s.preAmp) || 0;
-
-  if (kind === 'speaker') {
-    btPlayer.dspSetKnob('subBass', clamp(baseSub - 30));
-    btPlayer.dspSetKnob('widener', Math.min(baseWid, 20));
-    btPlayer.dspSetKnob('preAmp', Math.min(basePre, 90));
-  } else if (kind === 'bluetooth') {
-    btPlayer.dspSetKnob('subBass', clamp(baseSub + 20));
-    btPlayer.dspSetKnob('widener', clamp(baseWid + 15));
-    btPlayer.dspSetKnob('preAmp', basePre);
-  }
-  // wired → neutral: the user's stored chain is already correct.
+  const profile = getOrCreateProfile(currentDeviceName, kind);
+  btPlayer.dspSetKnob('subBass', clamp((Number(s.subBass) || 0) + profile.bassOffset));
+  btPlayer.dspSetKnob('widener', clamp((Number(s.widener) || 0) + profile.widthOffset));
+  // The limiter remains enabled globally; output profiles never add gain.
+  btPlayer.dspSetKnob('preAmp', Math.min(90, Number(s.preAmp) || 0));
 }

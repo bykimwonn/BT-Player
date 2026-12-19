@@ -30,7 +30,7 @@ export type OutputDevice = {
   name: string;
   isBuiltinSpeaker: boolean;
   isBluetooth: boolean;
-  musungo: boolean;
+  connected?: boolean;
 };
 
 export type AntiKillStatus = {
@@ -94,6 +94,8 @@ export const btPlayer = {
   reloadApp: () => BtPlayerCore.reloadApp(),
   requestRecordAudioPermission: (): Promise<{ granted: boolean }> =>
     BtPlayerCore.requestRecordAudioPermission(),
+  requestBluetoothPermission: (): Promise<{ granted: boolean }> =>
+    BtPlayerCore.requestBluetoothPermission(),
 
   // — waveform —
   analyzeWaveform: (uri: string, bars: number): Promise<number[]> =>
@@ -142,18 +144,6 @@ export const btPlayer = {
     BtPlayerCore.saveAppFile(fileName, text),
   readAppFile: (fileName: string): Promise<string> => BtPlayerCore.readAppFile(fileName),
 
-  identifyCaptureMic: (seconds: number): Promise<string> => BtPlayerCore.identifyCaptureMic(seconds),
-
-  // — Engine 4: ML Kit on-device translation + live voice captions —
-  translatePrepare: (source: string, target: string): Promise<string> =>
-    BtPlayerCore.translatePrepare(source, target),
-  translateText: (text: string, source: string, target: string): Promise<string> =>
-    BtPlayerCore.translateText(text, source, target),
-  translateDetect: (text: string): Promise<string> => BtPlayerCore.translateDetect(text),
-  liveTranslateStart: (source: string): Promise<string> =>
-    BtPlayerCore.liveTranslateStart(source),
-  liveTranslateStop: (): Promise<void> => BtPlayerCore.liveTranslateStop(),
-
   openBatteryOptimizationSettings: () => BtPlayerCore.openBatteryOptimizationSettings(),
   openNotificationSettings: () => BtPlayerCore.openNotificationSettings(),
   openAutostartSettings: () => BtPlayerCore.openAutostartSettings(),
@@ -180,18 +170,8 @@ export const btPlayer = {
     emitter.addListener('onFft', cb),
   onVisualizerError: (cb: (e: { message: string }) => void): EventSubscription =>
     emitter.addListener('onVisualizerError', cb),
-  onMusungoDevice: (cb: (e: { name: string }) => void): EventSubscription =>
-    emitter.addListener('onMusungoDevice', cb),
-  onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean }) => void): EventSubscription =>
+  onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean; connected: boolean }) => void): EventSubscription =>
     emitter.addListener('onOutputDeviceChanged', cb),
   onShareText: (cb: (e: { text: string }) => void): EventSubscription =>
     emitter.addListener('onShareText', cb),
-  onLiveCaption: (
-    cb: (e: {
-      type: 'caption' | 'unavailable' | 'error';
-      original?: string;
-      translated?: string;
-      message?: string;
-    }) => void
-  ): EventSubscription => emitter.addListener('onLiveCaption', cb),
 };

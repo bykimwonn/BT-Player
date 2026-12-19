@@ -12,6 +12,7 @@ const mmkvStorage = {
 };
 
 export type EQPresetId =
+  | 'balanced'
   | 'musungo'
   | 'amapiano'
   | 'deepSub'
@@ -47,8 +48,6 @@ export type SettingsState = {
   favorites: Record<string, true>;
   streamResolverUrl: string; // HTTPS audio-stream resolver for online music playlist matches
   youtubeConnected: boolean;
-  auddToken: string;
-  subtitleTargetLang: string; // preferred translation language for lyrics/captions
 
   // dsp / eq
   activePreset: EQPresetId;
@@ -79,11 +78,17 @@ export type SettingsState = {
   stageGyroTilt: boolean;
   /** Adaptive Output engine — auto-tune DSP for the connected output. */
   adaptiveSound: boolean;
+  /** Exact Bluetooth output names explicitly allowed to resume playback. */
+  autoPlayDevices: string[];
+  /** Per-output acoustic defaults cached locally by normalized product name. */
+  deviceAudioProfiles: Record<string, { kind: 'speaker' | 'bluetooth' | 'wired'; bassOffset: number; widthOffset: number; updatedAt: number }>;
   reduceTransparency: boolean;
 };
 
 export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
-  // Musungo Signature — locked: exact 10-band curve, knobs Sub-Bass 40 / Widener 40.
+  // Balanced default: gentle bass foundation, neutral mids/highs, safe headroom.
+  balanced: [2, 1.5, 0.5, 0, 0, 0, 0, 0, 0, 0],
+  // Optional manual signature curve; never auto-selected by a device name.
   musungo: [5.5, 4.5, 2, -1.5, 0, 0, 2.5, 2.5, 4, 4],
   amapiano: [7, 5.5, 3, 1.5, 0, 0.5, 1, 1.5, 1, 0.5],
   deepSub: [8, 6, 3, 1, 0, -1, -1, 0, 0, 0],
@@ -95,6 +100,7 @@ export const DEFAULT_EQ: Record<EQPresetId, number[]> = {
 };
 
 export const PRESET_KNOBS: Record<EQPresetId, { subBass: number; widener: number }> = {
+  balanced: { subBass: 38, widener: 25 },
   musungo: { subBass: 45, widener: 40 },
   amapiano: { subBass: 60, widener: 30 },
   deepSub: { subBass: 80, widener: 10 },
@@ -139,13 +145,11 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       favorites: {},
       streamResolverUrl: '',
       youtubeConnected: false,
-      auddToken: '',
-      subtitleTargetLang: 'en',
 
-      activePreset: 'musungo',
+      activePreset: 'balanced',
       customEq: [...DEFAULT_EQ.custom],
-      subBass: 45,
-      widener: 40,
+      subBass: 38,
+      widener: 25,
       preAmp: 0,
       nightCinema: false,
       limiterThresholdDb: -1.0,
@@ -159,6 +163,8 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       theme: 'orange',
       stageGyroTilt: true,
       adaptiveSound: true,
+      autoPlayDevices: [],
+      deviceAudioProfiles: {},
       reduceTransparency: false,
 
       set: (key, value) => set({ [key]: value } as Partial<SettingsState>),
@@ -188,6 +194,18 @@ export const useSettings = create<SettingsState & SettingsActions>()(
     {
       name: 'bt-settings',
       storage: createJSONStorage(() => mmkvStorage),
+      version: 1,
+      migrate: (persisted, version) => {
+        const state = { ...(persisted as SettingsState & { auddToken?: string; subtitleTargetLang?: string }) };
+        delete state.auddToken;
+        delete state.subtitleTargetLang;
+        // The former app default forced the vendor-specific signature curve.
+        // Upgrade that old default to neutral-with-bass; future manual choices stay intact.
+        if (version === 0 && state.activePreset === 'musungo') {
+          return { ...state, activePreset: 'balanced', customEq: [...DEFAULT_EQ.balanced], subBass: 38, widener: 25 };
+        }
+        return state;
+      },
       partialize: (s) => {
         const { set, applyPreset, setCustomBand, toggleFavorite, ...rest } = s;
         return rest;
