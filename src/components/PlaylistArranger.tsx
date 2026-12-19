@@ -1,7 +1,7 @@
 // ─── ENGINE 1: Playlist Arranger — drag reorder, quick actions, auto-favorites ─
 // ≡ handle per row (react-native-draggable-flatlist), Move to Top/Bottom/
-// Remove quick actions, tap to play with True non-repeating Fisher–Yates smart
-// shuffle, and the pinned "Everyday Favorites (Auto)" card regenerated every
+// Remove quick actions, tap to play in saved track order with queue repeat,
+// and the pinned "Everyday Favorites (Auto)" card regenerated every
 // 24h from SQLite telemetry (play_count * completion_rate + recency boost).
 
 import React, { useCallback, useMemo, useState } from 'react';
@@ -9,7 +9,6 @@ import {
   FlatList,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -18,7 +17,6 @@ import {
 import DraggableFlatList, { ScaleDecorator } from 'react-native-draggable-flatlist';
 import { Ionicons } from '@expo/vector-icons';
 import {
-  FAVORITES_AUTO_ID,
   getAutoFavorites,
   getLastAutoGen,
   movePlaylist,
@@ -27,13 +25,12 @@ import {
   regenerateAutoFavorites,
   removePlaylist,
   savePlaylists,
-  smartShuffle,
-  upsertPlaylist,
   type Playlist,
 } from '../stores/playlistStore';
 import { getPlaylists } from '../stores/playlistStore';
 import { useLibrary, type LibraryTrack } from '../stores/libraryStore';
-import { usePlayer, type QueueItem } from '../stores/playerStore';
+import type { QueueItem } from '../stores/playerStore';
+import { btPlayer } from '../native/btPlayer';
 import { playAudioQueue, ensureVisualizer } from '../hooks/useEngine';
 import { fmt } from './WaveformScrubber';
 import { colors, fonts, radius } from '../theme';
@@ -74,12 +71,14 @@ export function PlaylistArranger() {
   }, [refreshAuto]);
 
   const playIds = (ids: string[]) => {
-    const tracks = ids
+    // Playlist order is user-defined, just like the visible ALL library order.
+    // Repeat All then loops this exact queue rather than a temporary shuffle.
+    const orderedTracks = ids
       .map((id) => libraryById.get(id))
       .filter((t): t is LibraryTrack => !!t);
-    if (tracks.length === 0) return;
-    const shuffled = smartShuffle(tracks);
-    playAudioQueue(toQueue(shuffled), 0, 0);
+    if (orderedTracks.length === 0) return;
+    playAudioQueue(toQueue(orderedTracks), 0, 0);
+    void btPlayer.setRepeatMode(1);
     void ensureVisualizer();
   };
 

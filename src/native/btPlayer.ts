@@ -30,7 +30,7 @@ export type OutputDevice = {
   name: string;
   isBuiltinSpeaker: boolean;
   isBluetooth: boolean;
-  musungo: boolean;
+  connected?: boolean;
 };
 
 export type AntiKillStatus = {
@@ -94,6 +94,8 @@ export const btPlayer = {
   reloadApp: () => BtPlayerCore.reloadApp(),
   requestRecordAudioPermission: (): Promise<{ granted: boolean }> =>
     BtPlayerCore.requestRecordAudioPermission(),
+  requestBluetoothPermission: (): Promise<{ granted: boolean }> =>
+    BtPlayerCore.requestBluetoothPermission(),
 
   // — waveform —
   analyzeWaveform: (uri: string, bars: number): Promise<number[]> =>
@@ -106,76 +108,23 @@ export const btPlayer = {
   getAssetFolders: (ids: string[]): Promise<Record<string, string>> => BtPlayerCore.getAssetFolders(ids),
   getAlbumArt: (uri: string): Promise<string | null> => BtPlayerCore.getAlbumArt(uri),
 
-  // — connected accounts (Module 1) —
-  // Native side is a SYNC Function (returns null) — must be adapted to a
-  // real Promise or `.catch` on the result crashes the app (null.catch).
-  webSessionInit: async (): Promise<void> => {
-    BtPlayerCore.webSessionInit();
-  },
-  webSessionFlush: async (): Promise<void> => {
-    BtPlayerCore.webSessionFlush();
-  },
-  webSessionClear: async (service: string): Promise<void> => {
-    BtPlayerCore.webSessionClear(service);
-  },
-  webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
-  webFetch: (url: string): Promise<string> => BtPlayerCore.webFetch(url),
-  webPost: (url: string, body: string): Promise<string> => BtPlayerCore.webPost(url, body),
   editTrackMediaMeta: (id: string, title: string, artist: string): Promise<boolean> =>
     BtPlayerCore.editTrackMediaMeta(id, title, artist),
   setRingtone: (uri: string): Promise<string> => BtPlayerCore.setRingtone(uri),
+  webSessionInit: async (): Promise<void> => { BtPlayerCore.webSessionInit(); },
+  webSessionFlush: async (): Promise<void> => { BtPlayerCore.webSessionFlush(); },
+  webSessionClear: async (service: string): Promise<void> => { BtPlayerCore.webSessionClear(service); },
+  webSessionStatus: (): Promise<{ youtube: boolean; tiktok: boolean }> => BtPlayerCore.webSessionStatus(),
+  webFetch: (url: string): Promise<string> => BtPlayerCore.webFetch(url),
+  webPost: (url: string, body: string): Promise<string> => BtPlayerCore.webPost(url, body),
 
-  // — rolling offline pool (Module 3) —
-  poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
-  poolStatus: (): Promise<string> => BtPlayerCore.poolStatus(),
-  videoThumb: (uri: string): Promise<string> => BtPlayerCore.videoThumb(uri),
-  telemetryJson: (): Promise<string> => BtPlayerCore.telemetryJson(),
   deleteMedia: (uri: string): Promise<boolean> => BtPlayerCore.deleteMedia(uri),
-  poolList: (offset: number, limit: number): Promise<string> => BtPlayerCore.poolList(offset, limit),
-  poolMarkWatched: (videoId: string, currentIndex: number): Promise<void> =>
-    BtPlayerCore.poolMarkWatched(videoId, currentIndex),
-  poolOnFeedPage: (currentIndex: number): Promise<string> => BtPlayerCore.poolOnFeedPage(currentIndex),
-  poolSetPinned: (videoId: string, pinned: boolean): Promise<void> => BtPlayerCore.poolSetPinned(videoId, pinned),
-  poolConfigure: (dataMode: string, targetSize: number): Promise<void> =>
-    BtPlayerCore.poolConfigure(dataMode, targetSize),
-  poolSaveNow: (item: unknown): Promise<string> => BtPlayerCore.poolSaveNow(JSON.stringify(item)),
-  poolKickRefill: (): Promise<void> => BtPlayerCore.poolKickRefill(),
-  poolNote: (json: string): Promise<void> => BtPlayerCore.poolNote(json),
-  poolRemove: (videoId: string): Promise<boolean> => BtPlayerCore.poolRemove(videoId),
-
-  // — Engine 2: universal FFmpeg video engine —
-  videoOpen: (uri: string, autoplay: boolean): Promise<void> => BtPlayerCore.videoOpen(uri, autoplay),
-  videoPlay: (): Promise<void> => BtPlayerCore.videoPlay(),
-  videoPause: (): Promise<void> => BtPlayerCore.videoPause(),
-  videoSeek: (ms: number): Promise<void> => BtPlayerCore.videoSeek(Number(ms) || 0),
-  videoStop: (): Promise<void> => BtPlayerCore.videoStop(),
-  videoRelease: (): Promise<void> => BtPlayerCore.videoRelease(),
-  videoState: async (): Promise<{ positionMs: number; durationMs: number; isPlaying: boolean; ended: boolean }> =>
-    JSON.parse(await BtPlayerCore.videoState()) as {
-      positionMs: number;
-      durationMs: number;
-      isPlaying: boolean;
-      ended: boolean;
-    },
-  videoTracks: async (): Promise<
-    Array<{
-      groupIndex: number;
-      type: 'AUDIO' | 'TEXT' | 'VIDEO' | 'OTHER';
-      name: string;
-      selected: boolean;
-      tracks: Array<{ trackIndex: number; label: string; selected?: boolean }>;
-    }>
-  > => JSON.parse(await BtPlayerCore.videoTracks()),
-  videoSelectAudio: (groupIndex: number, trackIndex: number): Promise<void> =>
-    BtPlayerCore.videoSelectAudio(groupIndex, trackIndex),
-
-  videoSetRate: (rate: number): Promise<void> => BtPlayerCore.videoSetRate(Number(rate) || 1),
-
-  // — Engine 1: telemetry + daily auto-favorites —
+  // — Music playback telemetry + daily auto-favorites —
+  telemetryJson: (): Promise<string> => BtPlayerCore.telemetryJson(),
   trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>
     BtPlayerCore.trackRecord(trackId, positionMs, durationMs),
   dailyFavorites: async (limit: number): Promise<
-    Array<{
+    {
       trackId: string;
       playCount: number;
       finishes: number;
@@ -183,7 +132,7 @@ export const btPlayer = {
       lastPlayed: number;
       bucket: string;
       score: number;
-    }>
+    }[]
   > => JSON.parse(await BtPlayerCore.dailyFavorites(limit)),
 
   // — Engine 3/4: sidecar writes beside the original file —
@@ -195,25 +144,6 @@ export const btPlayer = {
     BtPlayerCore.saveAppFile(fileName, text),
   readAppFile: (fileName: string): Promise<string> => BtPlayerCore.readAppFile(fileName),
 
-  // — Engine 5: OpenSubtitles hash + ambient identify capture —
-  osdbHash: (uri: string): Promise<string> => BtPlayerCore.osdbHash(uri),
-  identifyCaptureMic: (seconds: number): Promise<string> =>
-    BtPlayerCore.identifyCaptureMic(seconds),
-
-  // — Engine 4: ML Kit on-device translation + live voice captions —
-  translatePrepare: (source: string, target: string): Promise<string> =>
-    BtPlayerCore.translatePrepare(source, target),
-  translateText: (text: string, source: string, target: string): Promise<string> =>
-    BtPlayerCore.translateText(text, source, target),
-  translateDetect: (text: string): Promise<string> => BtPlayerCore.translateDetect(text),
-  liveTranslateStart: (source: string): Promise<string> =>
-    BtPlayerCore.liveTranslateStart(source),
-  liveTranslateStop: (): Promise<void> => BtPlayerCore.liveTranslateStop(),
-
-  // — Engine 6: floating mini-window —
-  setPiPContext: (active: boolean, w: number, h: number): Promise<void> =>
-    BtPlayerCore.setPiPContext(active, w, h),
-  enterPip: (): Promise<string> => BtPlayerCore.enterPip(),
   openBatteryOptimizationSettings: () => BtPlayerCore.openBatteryOptimizationSettings(),
   openNotificationSettings: () => BtPlayerCore.openNotificationSettings(),
   openAutostartSettings: () => BtPlayerCore.openAutostartSettings(),
@@ -240,33 +170,8 @@ export const btPlayer = {
     emitter.addListener('onFft', cb),
   onVisualizerError: (cb: (e: { message: string }) => void): EventSubscription =>
     emitter.addListener('onVisualizerError', cb),
-  onMusungoDevice: (cb: (e: { name: string }) => void): EventSubscription =>
-    emitter.addListener('onMusungoDevice', cb),
-  onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean }) => void): EventSubscription =>
-    emitter.addListener('onOutputDeviceChanged', cb),  onPoolNeedsRefill: (cb: () => void): EventSubscription =>
-    emitter.addListener('onPoolNeedsRefill', cb),
+  onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean; connected: boolean }) => void): EventSubscription =>
+    emitter.addListener('onOutputDeviceChanged', cb),
   onShareText: (cb: (e: { text: string }) => void): EventSubscription =>
     emitter.addListener('onShareText', cb),
-  onVideoState: (
-    cb: (e: {
-      type: 'state' | 'error';
-      positionMs?: number;
-      durationMs?: number;
-      isPlaying?: boolean;
-      ended?: boolean;
-      message?: string;
-      code?: string;
-    }) => void
-  ): EventSubscription => emitter.addListener('onVideoState', cb),
-  onPipAction: (
-    cb: (e: { action: 'rewind' | 'toggle' | 'next' }) => void
-  ): EventSubscription => emitter.addListener('onPipAction', cb),
-  onLiveCaption: (
-    cb: (e: {
-      type: 'caption' | 'unavailable' | 'error';
-      original?: string;
-      translated?: string;
-      message?: string;
-    }) => void
-  ): EventSubscription => emitter.addListener('onLiveCaption', cb),
 };

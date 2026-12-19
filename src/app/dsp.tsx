@@ -1,18 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import Animated, { FadeIn } from 'react-native-reanimated';
 import { EqBands } from '../components/EqBands';
 import { RotaryKnob } from '../components/RotaryKnob';
 import { useSettings, DEFAULT_EQ, type EQPresetId } from '../stores/settingsStore';
 import { usePlayer } from '../stores/playerStore';
 import { btPlayer, type OutputDevice } from '../native/btPlayer';
 import { pushDspSettings } from '../hooks/useEngine';
+import { effectiveEqGains } from '../services/audioEnhancement';
+import { getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
+import { subscribeFft } from '../stores/fftStore';
 import { colors, fonts, radius } from '../theme';
 
 const PRESETS: { id: EQPresetId; label: string }[] = [
+  { id: 'balanced', label: 'BALANCED + BASS' },
   { id: 'musungo', label: 'MUSUNGO SIGNATURE' },
   { id: 'amapiano', label: 'AMAPIANO / LOG DRUM' },
   { id: 'deepSub', label: 'DEEP SUB-BASS' },
@@ -28,26 +31,62 @@ export default function DspScreen() {
   const router = useRouter();
   const s = useSettings();
   const [device, setDevice] = useState<OutputDevice | null>(null);
+  const [eqRevision, setEqRevision] = useState(0);
 
   useEffect(() => {
-    void btPlayer.getOutputDevice().then(setDevice).catch(() => {});
+    let alive = true;
+    void btPlayer.getOutputDevice().then((output) => {
+      if (alive) setDevice(output);
+    }).catch(() => {});
+    const subscription = btPlayer.onOutputDeviceChanged(setDevice);
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
   }, []);
 
-  // Corrupted persisted presets must never crash the render — pad to a full
-  // 10-band curve when the stored value is missing/short.
+  useEffect(() => {
+    if (!s.autoEqEnabled) return;
+    let lastRefreshAt = 0;
+    return subscribeFft(() => {
+      const now = Date.now();
+      if (now - lastRefreshAt < 250) return;
+      lastRefreshAt = now;
+      setEqRevision((revision) => revision + 1);
+    });
+  }, [s.autoEqEnabled]);
+
+  // Keep the editable base curve separate from the curve actually sent to DSP.
+  // The latter includes the detected output profile and live automatic EQ.
   const rawGains = s.activePreset === 'custom' ? s.customEq : DEFAULT_EQ[s.activePreset];
-  const eqGains: number[] = Array.isArray(rawGains) && rawGains.length >= 10 ? rawGains : new Array(10).fill(0);
+  const baseEqGains: number[] = Array.isArray(rawGains) && rawGains.length >= 10 ? rawGains : new Array(10).fill(0);
+  const outputKind = device ? kindFromEvent(device) : getCurrentOutputKind();
+  const appliedEqGains = useMemo(() => {
+    void eqRevision;
+    return effectiveEqGains(s, outputKind);
+  }, [s, outputKind, eqRevision]);
+  const outputProfileKey = (device?.name ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+  const outputProfile = s.deviceAudioProfiles[outputProfileKey];
+  const effectiveBass = s.adaptiveSound
+    ? Math.max(0, Math.min(100, s.subBass + (outputProfile?.bassOffset ?? 0)))
+    : s.subBass;
+  const effectiveWidth = s.adaptiveSound
+    ? Math.max(0, Math.min(100, s.widener + (outputProfile?.widthOffset ?? 0)))
+    : s.widener;
   const sessionId = usePlayer((p) => p.audioSessionId);
 
-  const applyEq = (index: number, gain: number) => {
+  const applyEq = (index: number, displayedGain: number) => {
+    // EqBands displays the applied curve. Convert a drag back to the user's
+    // underlying preset value so profile/auto-EQ deltas are not double-counted.
+    const adjustment = appliedEqGains[index] - (baseEqGains[index] ?? 0);
+    const baseGain = Math.max(-12, Math.min(12, displayedGain - adjustment));
     if (s.activePreset !== 'custom') {
-      // touching a band switches to CUSTOM with a copy of the active curve
-      const base = [...eqGains];
-      base[index] = gain;
+      const base = [...baseEqGains];
+      base[index] = baseGain;
       s.set('customEq', base);
       s.set('activePreset', 'custom');
     } else {
-      s.setCustomBand(index, gain);
+      s.setCustomBand(index, baseGain);
     }
     pushDspSettings();
   };
@@ -83,17 +122,10 @@ export default function DspScreen() {
           ))}
         </ScrollView>
 
-        {s.activePreset === 'musungo' ? (
-          <Animated.View entering={FadeIn} style={styles.musungo}>
-            <Ionicons name="flash" size={14} color={colors.accent} />
-            <Text style={styles.musungoText}>MUSUNGO DSP TUNED · SUB-BASS 45% · WIDENER 40%</Text>
-          </Animated.View>
-        ) : null}
-
-        {device?.musungo ? (
+        {device?.name && device.name !== 'Unknown output' ? (
           <View style={styles.deviceChip}>
-            <Ionicons name="bluetooth" size={13} color={colors.cyan} />
-            <Text style={styles.deviceText}>{device.name.toUpperCase()} CONNECTED</Text>
+            <Ionicons name={device.isBluetooth ? 'bluetooth' : 'volume-high-outline'} size={13} color={colors.cyan} />
+            <Text style={styles.deviceText}>{device.name.toUpperCase()} · {device.isBluetooth ? 'BLUETOOTH' : 'ACTIVE OUTPUT'}</Text>
           </View>
         ) : null}
 
@@ -108,10 +140,16 @@ export default function DspScreen() {
         {/* 10-band EQ */}
         <View style={styles.panel}>
           <View style={styles.panelHeader}>
-            <Text style={styles.panelTitle}>10-BAND EQUALIZER</Text>
-            <Text style={styles.panelSub}>31 Hz … 16 kHz · ±12 dB · post-EQ stage</Text>
+            <Text style={styles.panelTitle}>EQ USED NOW</Text>
+            <Text style={styles.panelSub}>
+              {PRESETS.find((preset) => preset.id === s.activePreset)?.label ?? 'CUSTOM'} · {outputKind.toUpperCase()} PROFILE{s.autoEqEnabled ? ' + LIVE AUTO-EQ' : ''}
+            </Text>
+            <Text style={styles.panelSub}>10 bands · 31 Hz … 16 kHz · ±12 dB · applied values shown</Text>
+            <Text style={styles.panelSub}>
+              {s.adaptiveSound ? `OUTPUT DSP · BASS ${Math.round(effectiveBass)}% · WIDTH ${Math.round(effectiveWidth)}%` : 'OUTPUT DSP · ADAPTIVE PROFILE OFF'}
+            </Text>
           </View>
-          <EqBands gains={eqGains} onChange={applyEq} />
+          <EqBands gains={appliedEqGains} onChange={applyEq} />
         </View>
 
         {/* knobs */}
@@ -236,18 +274,6 @@ const styles = StyleSheet.create({
   presetOn: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
   presetText: { fontFamily: fonts.mono, fontSize: 9, letterSpacing: 1, color: colors.textDim },
   presetTextOn: { color: colors.accent },
-  musungo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: radius.md,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accent,
-  },
-  musungoText: { fontFamily: fonts.mono, fontSize: 9.5, letterSpacing: 1.2, color: colors.accent },
   deviceChip: {
     flexDirection: 'row',
     alignItems: 'center',

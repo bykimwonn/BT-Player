@@ -2,7 +2,7 @@
   "expo": {
     "name": "BT Player",
     "slug": "bt-player",
-    "version": "1.0.0",
+    "version": "1.0.2",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "btplayer",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.btplayer.app",
-      "versionCode": 1,
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#07080A",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -30,7 +30,6 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.READ_MEDIA_AUDIO",
-        "android.permission.READ_MEDIA_VIDEO",
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
         "android.permission.FOREGROUND_SERVICE",
@@ -49,18 +48,9 @@
     "plugins": [
       "expo-router",
       [
-        "expo-video",
-        {
-          "supportsBackgroundPlayback": true,
-          "supportsPictureInPicture": true
-        }
-      ],
-      [
         "expo-media-library",
         {
-          "photosPermission": "Allow BT Player to access your music library.",
-          "savePhotosPermission": "Allow BT Player to save media to your library.",
-          "isAccessMediaLocationEnabled": true
+          "granularPermissions": ["audio"]
         }
       ],
       [
@@ -69,7 +59,6 @@
           "faceIDPermission": "Unlock The Vault with Face ID"
         }
       ],
-      "expo-brightness",
       "./plugins/withBTPlayerAndroid"
     ],
     "experiments": {

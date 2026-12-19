@@ -23,11 +23,17 @@ function parseName(filename: string): { title: string; artist: string } {
   return { artist: 'Unknown Artist', title: stripRipTags(base) };
 }
 
-async function resolveUris(ids: string[]): Promise<Map<string, string>> {
+async function resolveUris(ids: string[], currentTracks: LibraryTrack[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  const CONCURRENCY = 12;
-  for (let i = 0; i < ids.length; i += CONCURRENCY) {
-    const batch = ids.slice(i, i + CONCURRENCY);
+  const existing = new Map(currentTracks.map((track) => [track.id, track.uri]));
+  const missing = ids.filter((id) => {
+    const uri = existing.get(id);
+    if (uri) out.set(id, uri);
+    return !uri;
+  });
+  const CONCURRENCY = 20;
+  for (let i = 0; i < missing.length; i += CONCURRENCY) {
+    const batch = missing.slice(i, i + CONCURRENCY);
     const uris = await Promise.all(
       batch.map((id) =>
         new Asset(id)
@@ -49,11 +55,21 @@ async function resolveUris(ids: string[]): Promise<Map<string, string>> {
  * resolution → store. Nothing shorter than the configured minimum, nothing on
  * the exclusion list, ever reaches the queue.
  */
-export async function scanLibrary(): Promise<void> {
+let scanInFlight: Promise<void> | null = null;
+
+export function scanLibrary(): Promise<void> {
+  if (scanInFlight) return scanInFlight;
+  scanInFlight = performLibraryScan().finally(() => {
+    scanInFlight = null;
+  });
+  return scanInFlight;
+}
+
+async function performLibraryScan(): Promise<void> {
   const store = useLibrary.getState();
   store.setScanState('scanning');
   try {
-    const perm = await requestPermissionsAsync();
+    const perm = await requestPermissionsAsync(false, ['audio']);
     if (!perm.granted) {
       store.setScanState('error', 'Media library permission denied');
       return;
@@ -61,7 +77,7 @@ export async function scanLibrary(): Promise<void> {
 
     const meta = await new Query()
       .eq(AssetField.MEDIA_TYPE, MediaType.AUDIO)
-      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
+      .orderBy({ key: AssetField.MODIFICATION_TIME, ascending: false })
       .limit(5000)
       .exeForMetadata();
 
@@ -77,11 +93,12 @@ export async function scanLibrary(): Promise<void> {
           durationMs: m.duration ?? 0,
           filename: m.filename as string,
           createdAt: m.creationTime ?? 0,
+          modifiedAt: m.modificationTime ?? m.creationTime ?? 0,
         };
       });
 
     const { accepted, excluded } = gatekeep(raw, currentGatekeeperOpts());
-    const uris = await resolveUris(accepted.map((t) => t.id));
+    const uris = await resolveUris(accepted.map((t) => t.id), store.tracks);
     const tracks: LibraryTrack[] = accepted
       .filter((t) => uris.has(t.id))
       .map((t) => ({ ...t, uri: uris.get(t.id) as string }));
@@ -89,31 +106,5 @@ export async function scanLibrary(): Promise<void> {
     store.setTracks(tracks, excluded);
   } catch (e) {
     store.setScanState('error', e instanceof Error ? e.message : 'scan failed');
-  }
-}
-
-/** Local videos for the Video workspace / theater picker. */
-export async function scanVideos(limit = 200): Promise<
-  { id: string; uri: string; title: string; durationMs: number }[]
-> {
-  try {
-    const perm = await requestPermissionsAsync();
-    if (!perm.granted) return [];
-    const meta = await new Query()
-      .eq(AssetField.MEDIA_TYPE, MediaType.VIDEO)
-      .orderBy({ key: AssetField.CREATION_TIME, ascending: false })
-      .limit(limit)
-      .exeForMetadata();
-    const uris = await resolveUris(meta.map((m) => m.id));
-    return meta
-      .filter((m) => uris.has(m.id))
-      .map((m) => ({
-        id: m.id,
-        uri: uris.get(m.id) as string,
-        title: stripRipTags((m.filename ?? 'Video').replace(/\.[a-z0-9]+$/i, '')),
-        durationMs: m.duration ?? 0,
-      }));
-  } catch {
-    return [];
   }
 }

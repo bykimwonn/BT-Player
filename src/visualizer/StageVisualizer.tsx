@@ -148,7 +148,6 @@ export function StageVisualizer({ active = true }: { active?: boolean }) {
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
   // — layout size (numbers only) —

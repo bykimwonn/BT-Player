@@ -5,7 +5,6 @@
 
 import { createMMKV } from 'react-native-mmkv';
 import { btPlayer } from '../native/btPlayer';
-import { useSettings } from '../stores/settingsStore';
 
 const mmkv = createMMKV({ id: 'bt-lyrics' });
 
@@ -216,8 +215,4 @@ export function hasCachedLyrics(key: string): boolean {
 
 export function lyricsCacheKey(id: string): string {
   return id || 'unknown';
-}
-
-export function defaultTargetLang(): string {
-  return useSettings.getState().subtitleTargetLang || 'en';
 }

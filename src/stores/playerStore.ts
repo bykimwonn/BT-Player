@@ -24,7 +24,7 @@ export type PlayerState = {
   abLoopB: number;
   current: Partial<TrackInfo> | null;
   audioSessionId: number;
-  dspAttachedTo: 'music' | 'video' | 'none';
+  dspAttachedTo: 'music' | 'none';
   error: string | null;
 };
 
@@ -33,7 +33,7 @@ type PlayerActions = {
   setCurrent: (t: Partial<TrackInfo> | null) => void;
   setQueue: (q: QueueItem[]) => void;
   setAudioSession: (id: number) => void;
-  setDspTarget: (t: 'music' | 'video' | 'none') => void;
+  setDspTarget: (t: 'music' | 'none') => void;
   setError: (m: string | null) => void;
   reset: () => void;
 };

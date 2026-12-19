@@ -121,7 +121,7 @@ export default function VaultScreen() {
         <View style={styles.empty}>
           <Ionicons name="shield-outline" size={44} color={colors.textFaint} />
           <Text style={styles.emptyText}>VAULT EMPTY</Text>
-          <Text style={styles.emptyHint}>SHARE → DOWNLOAD TO VAULT SAVES HERE</Text>
+          <Text style={styles.emptyHint}>ADD AUDIO FILES TO YOUR VAULT TO KEEP THEM HERE</Text>
         </View>
       ) : (
         <FlashList
@@ -131,12 +131,8 @@ export default function VaultScreen() {
           renderItem={({ item }) => (
             <View style={styles.card}>
               <Pressable style={styles.cardMain} onPress={() => playVaultItem(item.id)}>
-                <View style={[styles.kind, item.kind === 'video' && styles.kindVideo]}>
-                  <Ionicons
-                    name={item.kind === 'video' ? 'videocam' : 'musical-notes'}
-                    size={15}
-                    color={colors.bg}
-                  />
+                <View style={styles.kind}>
+                  <Ionicons name="musical-notes" size={15} color={colors.bg} />
                 </View>
                 <View style={styles.meta}>
                   <Text numberOfLines={1} style={styles.title}>
@@ -215,7 +211,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  kindVideo: { backgroundColor: colors.cyan },
   meta: { flex: 1 },
   title: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: colors.text },
   sub: { fontFamily: fonts.monoRegular, fontSize: 10, color: colors.textDim, marginTop: 1 },
