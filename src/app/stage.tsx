@@ -14,9 +14,9 @@ import { ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 /**
- * STAGE MODE — exactly the chosen redesign (portrait):
- * translucent top bar · STAGE MODE display · FFT bars + ribbon over a floor
- * glow · circular transport · EQ + SHARE pills.
+ * STAGE MODE — portrait audio workspace:
+ * translucent top bar · modern vinyl-spectrum disk · circular transport ·
+ * EQ, SHARE, queue and playback controls.
  * Lyrics live behind the top-right button; viz mode / sleep / volume moved to
  * Settings so the stage stays clean.
  */
