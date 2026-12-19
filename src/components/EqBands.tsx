@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { LayoutChangeEvent, StyleSheet, Text, View } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
@@ -52,6 +52,11 @@ function buildSpline(gains: number[], rackWidth: number): SkPath | null {
 function Band({ label, gain, disabled, onCommit }: { label: string; gain: number; disabled?: boolean; onCommit: (g: number) => void }) {
   const value = useSharedValue(gain);
   const thumbY = useSharedValue(((12 - gain) / 24) * TRACK_H);
+
+  useEffect(() => {
+    value.value = gain;
+    thumbY.value = ((12 - gain) / 24) * TRACK_H;
+  }, [gain, thumbY, value]);
 
   const clamp = (v: number) => Math.max(-12, Math.min(12, v));
 
