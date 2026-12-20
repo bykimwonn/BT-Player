@@ -2,7 +2,7 @@
   "expo": {
     "name": "BT Player",
     "slug": "bt-player",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "scheme": "btplayer",
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.btplayer.app",
-      "versionCode": 3,
+      "versionCode": 4,
       "adaptiveIcon": {
         "backgroundColor": "#07080A",
         "foregroundImage": "./assets/android-icon-foreground.png",

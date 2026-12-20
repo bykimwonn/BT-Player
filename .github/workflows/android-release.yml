@@ -184,8 +184,13 @@ jobs:
           fi
           APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
-          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ]; then
-            echo "Android build-tools apksigner/aapt were not found"
+          ZIPALIGN="$(find "$SDK_ROOT/build-tools" -type f -name zipalign | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ] || [ -z "$ZIPALIGN" ]; then
+            echo "Android build-tools apksigner/aapt/zipalign were not found"
+            exit 1
+          fi
+          if ! "$ZIPALIGN" -c -v 4 "$APK" > "$RUNNER_TEMP/apk-zipalign.txt" 2>&1; then
+            echo "::error title=APK alignment validation::$(tr '\n' '|' < "$RUNNER_TEMP/apk-zipalign.txt" | head -c 2000)"
             exit 1
           fi
           if ! "$APKSIGNER" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-signature.txt" 2>&1; then
