@@ -3,15 +3,15 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { colors, fonts } from '../theme';
 
-export type Workspace = 'MUSIC' | 'VIDEO' | 'FEED';
-const SEGMENTS: Workspace[] = ['MUSIC', 'VIDEO', 'FEED'];
+export type Workspace = 'MUSIC' | 'FEED';
+const SEGMENTS: Workspace[] = ['MUSIC', 'FEED'];
 
 type Props = {
   value: Workspace;
   onChange: (w: Workspace) => void;
 };
 
-/** Top segmented switcher: [ MUSIC | VIDEO | FEED ] with a sliding cyan underline. */
+/** Top segmented switcher: [ MUSIC | FEED ] with a sliding cyan underline. */
 export function SegmentedSwitcher({ value, onChange }: Props) {
   const index = SEGMENTS.indexOf(value);
   const progress = useSharedValue(index);

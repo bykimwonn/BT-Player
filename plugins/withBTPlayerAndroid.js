@@ -9,9 +9,9 @@ const fs = require('fs');
 const path = require('path');
 const {
   withAndroidManifest,
-  withMainActivity,
   withAndroidStyles,
   withDangerousMod,
+  withMainActivity,
   AndroidConfig,
 } = require('@expo/config-plugins');
 
@@ -33,7 +33,7 @@ function applyMaxSdkPermissions(manifest) {
 
 /**
  * Declares the persistent MediaSessionService used for unified audio playback,
- * crossfade handoff and Ghost Mode.
+ * crossfade handoff and background playback.
  */
 function declarePlaybackService(manifest) {
   const app = AndroidConfig.Manifest.getMainApplicationOrThrow(manifest);
@@ -59,8 +59,7 @@ function declarePlaybackService(manifest) {
 }
 
 /**
- * Wires the MainActivity so ACTION_SEND text/plain (TikTok / YouTube /
- * Instagram / Facebook / X) opens BT Player with the payload available to the
+ * Wires the MainActivity so ACTION_SEND text/plain audio links and metadata opens BT Player with the payload available to the
  * native module's intent listener.
  */
 function addShareIntentFilter(manifest) {
@@ -78,14 +77,6 @@ function addShareIntentFilter(manifest) {
     category: [{ $: { 'android:name': 'android.intent.category.DEFAULT' } }],
     data: [{ $: { 'android:mimeType': 'text/plain' } }],
   });
-}
-
-/** Native PiP support flag on the launcher activity. */
-function enablePictureInPicture(manifest) {
-  const activity = AndroidConfig.Manifest.getMainActivityOrThrow(manifest);
-  activity.$['android:supportsPictureInPicture'] = 'true';
-  activity.$['android:configChanges'] =
-    'orientation|screenSize|screenLayout|smallestScreenSize|uiMode';
 }
 
 /**
@@ -174,24 +165,25 @@ module.exports = function withBTPlayerAndroid(config, projectRoot) {
   });
 };
 
-/** ENGINE 6: receiver for native PiP RemoteActions (rewind/toggle/next). */
+/** Enables PiP used by the vertical Feed reels; Theater remains removed. */
+function enablePictureInPicture(manifest) {
+  const activity = AndroidConfig.Manifest.getMainActivityOrThrow(manifest);
+  activity.$['android:supportsPictureInPicture'] = 'true';
+  activity.$['android:configChanges'] = [
+    ...new Set((activity.$['android:configChanges'] ?? '').split('|').filter(Boolean).concat('screenSize', 'smallestScreenSize', 'screenLayout', 'orientation')),
+  ].join('|');
+}
+
 function declarePipActionReceiver(manifest) {
   const application = manifest.application?.[0];
   if (!application) return;
   application.receiver = application.receiver ?? [];
-  const already = application.receiver.some(
-    (r) => r.$?.['android:name'] === 'com.btplayer.core.PiPActionReceiver'
-  );
-  if (already) return;
+  if (application.receiver.some((r) => r.$?.['android:name'] === 'com.btplayer.core.PiPActionReceiver')) return;
   application.receiver.push({
-    $: {
-      'android:name': 'com.btplayer.core.PiPActionReceiver',
-      'android:exported': 'false',
-    },
+    $: { 'android:name': 'com.btplayer.core.PiPActionReceiver', 'android:exported': 'false' },
   });
 }
 
-/** ENGINE 6: auto-enter PiP when the user leaves a playing video (Home / app switch). */
 function withPipLeaveHint(config) {
   return withMainActivity(config, (mod) => {
     let src = mod.modResults.contents;
@@ -203,14 +195,8 @@ function withPipLeaveHint(config) {
       src = src.replace(firstImport[0], firstImport[0] + importLine);
     }
     if (!/\n}\s*$/.test(src)) return mod;
-    src = src.replace(
-      /\n}\s*$/,
-      '\n\n  override fun onUserLeaveHint() {\n' +
-        '    super.onUserLeaveHint()\n' +
-        '    PiPHelper.maybeEnter(this)\n' +
-        '  }\n}\n'
-    );
+    src = src.replace(/\n}\s*$/, '\n\n  override fun onUserLeaveHint() {\n    super.onUserLeaveHint()\n    PiPHelper.maybeEnter(this)\n  }\n}\n');
     mod.modResults.contents = src;
     return mod;
   });
-};
+}

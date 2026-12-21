@@ -2,18 +2,34 @@ import { useEffect, useRef } from 'react';
 import { btPlayer } from '../native/btPlayer';
 import { usePlayer, type QueueItem } from '../stores/playerStore';
 import { pushFft, updateKickAverage, getFft } from '../stores/fftStore';
-import { useSettings, DEFAULT_EQ } from '../stores/settingsStore';
-import { useVideo } from '../stores/videoStore';
-import { pushHistory, regenerateAutoFavorites } from '../stores/playlistStore';
+import { useSettings } from '../stores/settingsStore';
+import { regenerateAutoFavorites } from '../stores/playlistStore';
 import { applyOutputProfile, getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
+import { useLibrary } from '../stores/libraryStore';
+import { useVideo } from '../stores/videoStore';
 import { effectiveEqGains, effectiveVolumePercent, resetTrackAudioAnalysis, sampleAdaptiveEq, sampleTrackGain } from '../services/audioEnhancement';
 import { monitorHearingExposure } from '../services/hearingProtection';
 
 let engineStarted = false;
+let pipOwner: 'feed' | null = null;
+
+/** Feed PiP ownership and Ghost Mode controls; Theater itself is removed. */
+export function setPipOwner(owner: 'feed' | null): void {
+  pipOwner = owner;
+}
+
+export function getPipOwner(): 'feed' | null {
+  return pipOwner;
+}
+
+export function enterGhostMode(uri: string, title: string, artist: string, positionMs: number): void {
+  useVideo.getState().enterGhost(positionMs, uri);
+  playAudioQueue([{ id: `ghost:${uri}`, uri, title, artist, durationMs: 0 }], 0, positionMs);
+}
 
 /**
  * Boots the native engine bridge exactly once: subscribes to playback state,
- * track changes, FFT, audio-session handoff (DSP attach), Musungo device
+ * track changes, FFT, audio-session handoff (DSP attach), output-device
  * events and share intents, mirroring everything into the zustand stores.
  */
 export function useEngineBootstrap(): void {
@@ -28,19 +44,12 @@ export function useEngineBootstrap(): void {
       // A single bad listener must never take down app launch.
       console.warn('[BTPlayer] bootstrap subscribe failed', e);
     }
-    // Module 1 + 3: enable cookie persistence and push the persisted pool
-    // guardrails into native prefs before any feed activity.
     void btPlayer.webSessionInit().catch(() => {});
     void btPlayer.webSessionStatus()
-      .then((st) => {
-        const set = useSettings.getState().set;
-        if (st) {
-          set('youtubeConnected', !!st.youtube);
-        }
+      .then((status) => {
+        if (status) useSettings.getState().set('youtubeConnected', !!status.youtube);
       })
       .catch(() => {});
-    const poolCfg = useSettings.getState();
-    void btPlayer.poolConfigure(poolCfg.poolDataMode, poolCfg.poolTargetSize).catch(() => {});
     void btPlayer.getState().then((s) => {
       if (s && typeof s === 'object' && 'playing' in s) {
         usePlayer.getState().applyNativeState(s as never);
@@ -54,18 +63,10 @@ export function useEngineBootstrap(): void {
   }, []);
 }
 
-// ENGINE 6: which surface owns the floating mini-window (theater vs feed)
-// so onPipAction remote buttons only drive ONE player.
-let pipOwner: 'theater' | 'feed' | null = null;
-export function setPipOwner(owner: 'theater' | 'feed' | null): void {
-  pipOwner = owner;
-}
-export function getPipOwner(): 'theater' | 'feed' | null {
-  return pipOwner;
-}
-
 let prevTrack: { id: string; durationMs: number } | null = null;
 let lastPositionMs = 0;
+let lastAutoPlayDevice = '';
+let lastAutoPlayAt = 0;
 
 function subscribeAll(): () => void {
   const unsubs: { remove: () => void }[] = [];
@@ -82,8 +83,7 @@ function subscribeAll(): () => void {
   unsubs.push(
     btPlayer.onTrackChanged((track) => {
       // ENGINE 1: close out the previous track's telemetry (play_count +
-      // completion_rate from position vs duration) and remember it for the
-      // non-repeating smart shuffle.
+      // completion_rate from position vs duration) for daily auto-favorites.
       if (prevTrack && prevTrack.id !== track.id) {
         btPlayer
           .trackRecord(prevTrack.id, lastPositionMs, prevTrack.durationMs)
@@ -91,7 +91,6 @@ function subscribeAll(): () => void {
       }
       prevTrack = { id: track.id, durationMs: track.durationMs || 0 };
       lastPositionMs = 0;
-      pushHistory(track.id);
       // Midnight rollover check — only hits native when 24h stale.
       void regenerateAutoFavorites().catch(() => {});
       usePlayer.getState().setCurrent(track);
@@ -112,16 +111,14 @@ function subscribeAll(): () => void {
     })
   );
 
-  // DSP attach: music/ghost → ExoPlayer's own session; video → output mix (0).
+  // Attach DSP to the audio playback session.
   unsubs.push(
     btPlayer.onAudioSessionReady((e) => {
       const player = usePlayer.getState();
-      if (player.dspAttachedTo !== 'video') {
-        btPlayer.dspAttach(e.sessionId);
-        player.setAudioSession(e.sessionId);
-        player.setDspTarget('music');
-        pushDspSettings();
-      }
+      btPlayer.dspAttach(e.sessionId);
+      player.setAudioSession(e.sessionId);
+      player.setDspTarget('music');
+      pushDspSettings();
     })
   );
 
@@ -143,20 +140,45 @@ function subscribeAll(): () => void {
     })
   );
 
-  unsubs.push(
-    btPlayer.onMusungoDevice(() => {
-      // Musungo Force-One protocol: arm the locked Signature preset + badge.
-      const s = useSettings.getState();
-      s.applyPreset('musungo');
-      pushDspSettings();
-    })
-  );
+  void btPlayer.getOutputDevice().then((output) => {
+    btPlayer.dspSetSpeakerSafe(output.isBuiltinSpeaker);
+    applyOutputProfile(kindFromEvent(output), output.name);
+  }).catch(() => {});
 
   unsubs.push(
     btPlayer.onOutputDeviceChanged((e) => {
       btPlayer.dspSetSpeakerSafe(e.isBuiltinSpeaker);
-      // Adaptive Output engine: re-tune knobs for the connected device.
-      applyOutputProfile(kindFromEvent(e));
+      applyOutputProfile(kindFromEvent(e), e.name);
+      if (!e.connected || !e.isBluetooth) return;
+
+      const normalized = e.name.trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+      const approved = useSettings.getState().autoPlayDevices.some(
+        (name) => name.trim().toLocaleLowerCase().replace(/\s+/g, ' ') === normalized
+      );
+      if (!approved) return;
+      const now = Date.now();
+      if (lastAutoPlayDevice === normalized && now - lastAutoPlayAt < 8000) return;
+      lastAutoPlayDevice = normalized;
+      lastAutoPlayAt = now;
+
+      // Android may report a Bluetooth route just before Media3 restores its
+      // queue. Give the service a short settle window and never interrupt audio.
+      setTimeout(() => {
+        const player = usePlayer.getState();
+        if (player.playing) return;
+        if (player.queue.length > 0) {
+          btPlayer.play();
+          return;
+        }
+        const last = useSettings.getState().lastSession;
+        if (!last?.uri) return;
+        const tracks = useLibrary.getState().tracks;
+        const index = tracks.findIndex((track) => track.id === last.id);
+        const queue = index >= 0
+          ? tracks.map((track) => ({ id: track.id, uri: track.uri, title: track.title, artist: track.artist, durationMs: track.durationMs }))
+          : [{ id: last.id, uri: last.uri, title: last.title, artist: last.artist, durationMs: last.durationMs }];
+        playAudioQueue(queue, Math.max(0, index), last.positionMs, false);
+      }, 700);
     })
   );
 
@@ -195,18 +217,21 @@ export function pushDspSettings(): void {
   applyOutputProfile(getCurrentOutputKind());
 }
 
-function presetGains(preset: string): number[] {
-  return DEFAULT_EQ[preset as keyof typeof DEFAULT_EQ] ?? DEFAULT_EQ.flat;
-}
 
 /** Play an audio queue through the native service (Music workspace / Ghost). */
-export function playAudioQueue(items: QueueItem[], startIndex: number, startPositionMs = 0): void {
+export function playAudioQueue(
+  items: QueueItem[],
+  startIndex: number,
+  startPositionMs = 0,
+  startVisualizer = true
+): void {
   const player = usePlayer.getState();
   player.setQueue(items);
   btPlayer.setQueue(items, startIndex, startPositionMs);
   btPlayer.play();
-  // ensure visualizer + DSP are live for music
-  ensureVisualizer();
+  // User-initiated playback starts the visualizer; Bluetooth auto-resume never
+  // triggers an unexpected microphone-permission prompt.
+  if (startVisualizer) void ensureVisualizer();
 }
 
 export async function ensureVisualizer(): Promise<void> {
@@ -220,20 +245,4 @@ export async function ensureVisualizer(): Promise<void> {
   } catch {
     /* visualizer unavailable — Stage shows the idle state */
   }
-}
-
-/** Ghost Mode: pause expo-video, hand the same URI to the native engine. */
-export function enterGhostMode(uri: string, title: string, artist: string, positionMs: number): void {
-  const v = useVideo.getState();
-  v.enterGhost(positionMs, uri);
-  playAudioQueue(
-    [{ id: `ghost:${uri}`, uri, title, artist, durationMs: 0 }],
-    0,
-    positionMs
-  );
-}
-
-export function exitGhostMode(): void {
-  useVideo.getState().exitGhost();
-  btPlayer.pause();
 }

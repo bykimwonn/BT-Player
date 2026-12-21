@@ -1,14 +1,11 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import Animated, { FadeInDown, FadeOut } from 'react-native-reanimated';
 import { colors, fonts, radius } from '../theme';
 import type { SharedPayload } from '../services/shareReceiver';
-import { useVideo } from '../stores/videoStore';
-import { enterGhostMode } from '../hooks/useEngine';
+import { playAudioQueue } from '../hooks/useEngine';
 import { useVault } from '../stores/vaultStore';
-import { btPlayer } from '../native/btPlayer';
 import { downloadToVaultFile } from '../services/vaultTransfer';
 
 type Props = {
@@ -17,32 +14,19 @@ type Props = {
 };
 
 /**
- * Share-sheet receiver actions: Stream in Theater / Listen in Ghost Mode /
- * Download to Vault. Parses URLs out of the shared TikTok / YouTube /
+ * Share-sheet receiver actions: Play a shared audio URL / save it to the audio Vault. Parses URLs out of shared text, including YouTube Music /
  * Instagram / Facebook / X text.
  */
 export function ShareActionsSheet({ payload, onDismiss }: Props) {
-  const router = useRouter();
-  const setQueue = useVideo((s) => s.setQueue);
   const addToVault = useVault((s) => s.add);
 
   const url = extractUrl(payload.text);
   const title = deriveTitle(payload.text, url);
 
-  const streamInTheater = () => {
+  const playSharedAudio = () => {
     if (!url) return;
-    const item = { id: `share:${Date.now()}`, uri: url, title, durationMs: 0, source: 'share' as const };
-    const queue = [item, ...useVideo.getState().queue];
-    setQueue(queue, 0);
+    playAudioQueue([{ id: `share:${Date.now()}`, uri: url, title, artist: 'Shared audio', durationMs: 0 }], 0);
     onDismiss();
-    router.push({ pathname: '/theater', params: { index: '0' } });
-  };
-
-  const listenInGhost = () => {
-    if (!url) return;
-    enterGhostMode(url, title, 'Shared link', 0);
-    onDismiss();
-    btPlayer.play();
   };
 
   const onSaveToVault = async () => {
@@ -77,28 +61,20 @@ export function ShareActionsSheet({ payload, onDismiss }: Props) {
           <Text style={styles.noUrl}>NO LINK FOUND IN SHARED TEXT</Text>
         )}
 
-        <Pressable style={[styles.action, !url && styles.actionDisabled]} onPress={streamInTheater} disabled={!url}>
+        <Pressable style={[styles.action, !url && styles.actionDisabled]} onPress={playSharedAudio} disabled={!url}>
           <Ionicons name="play-circle-outline" size={20} color={colors.accent} />
           <View style={styles.actionMeta}>
-            <Text style={styles.actionTitle}>STREAM IN THEATER</Text>
-            <Text style={styles.actionSub}>Full-screen gesture player</Text>
-          </View>
-        </Pressable>
-
-        <Pressable style={[styles.action, !url && styles.actionDisabled]} onPress={listenInGhost} disabled={!url}>
-          <Ionicons name="headset-outline" size={20} color={colors.cyan} />
-          <View style={styles.actionMeta}>
-            <Text style={[styles.actionTitle, { color: colors.cyan }]}>LISTEN IN GHOST MODE</Text>
-            <Text style={styles.actionSub}>Audio-only, screen off</Text>
+            <Text style={styles.actionTitle}>PLAY SHARED AUDIO</Text>
+            <Text style={styles.actionSub}>Direct audio file only; video links are not supported</Text>
           </View>
         </Pressable>
 
         <Pressable style={[styles.action, !url && styles.actionDisabled]} onPress={onSaveToVault} disabled={!url}>
           <Ionicons name="download-outline" size={20} color={colors.success} />
           <View style={styles.actionMeta}>
-            <Text style={[styles.actionTitle, { color: colors.success }]}>DOWNLOAD TO VAULT</Text>
+            <Text style={[styles.actionTitle, { color: colors.success }]}>SAVE AUDIO TO VAULT</Text>
             <Text style={styles.actionSub}>
-              Saved behind biometric lock
+              Saved behind your biometric lock
             </Text>
           </View>
         </Pressable>

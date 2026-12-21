@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { colors, fonts, radius, THEMES, type ThemeId } from '../theme';
 import { useSettings, EQ_LABELS } from '../stores/settingsStore';
-import { btPlayer, type AntiKillStatus } from '../native/btPlayer';
+import { btPlayer, type AntiKillStatus, type OutputDevice } from '../native/btPlayer';
 import { clearWaveformCache } from '../services/waveformCache';
 import { AuthWebView } from '../components/AuthWebView';
 
@@ -45,30 +45,56 @@ const Stepper = ({ value, onChange, suffix = '', step = 1, min, max }: { value: 
 );
 
 
-/** Settings — six categorized sections including the Anti-Kill Center. */
+/** Settings — audio-focused settings including the Anti-Kill Center. */
 export default function SettingsScreen() {
   const router = useRouter();
   const s = useSettings();
   const [antiKill, setAntiKill] = useState<AntiKillStatus | null>(null);
   const [cacheCleared, setCacheCleared] = useState(false);
-  const [authService, setAuthService] = useState<'youtube' | null>(null);
-  const [session, setSession] = useState<{ youtube: boolean }>({ youtube: false });
+  const [authOpen, setAuthOpen] = useState(false);
+  const [youtubeConnected, setYoutubeConnected] = useState(false);
+  const [currentOutput, setCurrentOutput] = useState<OutputDevice | null>(null);
 
-  const refreshSessions = useCallback(async () => {
+  const refreshYoutubeMusic = useCallback(async () => {
     try {
       await btPlayer.webSessionInit();
-      const st = await btPlayer.webSessionStatus();
-      setSession({ youtube: !!st?.youtube });
-      const set = useSettings.getState().set;
-      set('youtubeConnected', !!st?.youtube);
+      const status = await btPlayer.webSessionStatus();
+      setYoutubeConnected(!!status?.youtube);
+      useSettings.getState().set('youtubeConnected', !!status?.youtube);
     } catch {
       /* keep last known state */
     }
   }, []);
 
   useEffect(() => {
-    void refreshSessions();
-  }, [refreshSessions]);
+    void refreshYoutubeMusic();
+    let alive = true;
+    void btPlayer.getOutputDevice().then((device) => {
+      if (alive) setCurrentOutput(device);
+    }).catch(() => {});
+    const subscription = btPlayer.onOutputDeviceChanged((device) => setCurrentOutput(device));
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
+  }, [refreshYoutubeMusic]);
+
+  const currentDeviceIsEnabled = !!currentOutput?.name && s.autoPlayDevices.some(
+    (name) => name.trim().toLocaleLowerCase() === currentOutput.name.trim().toLocaleLowerCase()
+  );
+
+  const setCurrentDeviceAutoPlay = async (enabled: boolean) => {
+    const name = currentOutput?.name.trim();
+    if (!name) return;
+    if (enabled) {
+      const permission = await btPlayer.requestBluetoothPermission().catch(() => ({ granted: false }));
+      if (!permission.granted) return;
+    }
+    const devices = s.autoPlayDevices.filter(
+      (item) => item.trim().toLocaleLowerCase() !== name.toLocaleLowerCase()
+    );
+    s.set('autoPlayDevices', enabled ? [...devices, name] : devices);
+  };
 
   const refreshAntiKill = useCallback(async () => {
     try {
@@ -109,10 +135,22 @@ export default function SettingsScreen() {
               thumbColor={colors.text}
             />
           </Row>
-          <Row label="Adaptive sound" hint="Auto-tune bass & width for speaker / Bluetooth / wired">
+          <Row label="Adaptive sound" hint="Conservative output profiles; learned per device and stored on this phone">
             <Switch
               value={s.adaptiveSound}
               onValueChange={(v) => s.set('adaptiveSound', v)}
+              trackColor={{ true: colors.accent, false: colors.surfaceRaised }}
+              thumbColor={colors.text}
+            />
+          </Row>
+          <Row
+            label="Bluetooth auto-play"
+            hint={currentOutput?.isBluetooth ? `Resume when ${currentOutput.name} connects` : 'Connect a Bluetooth audio device to choose it'}
+          >
+            <Switch
+              value={currentDeviceIsEnabled}
+              onValueChange={setCurrentDeviceAutoPlay}
+              disabled={!currentOutput?.isBluetooth || !currentOutput.name || currentOutput.name === 'Unknown output'}
               trackColor={{ true: colors.accent, false: colors.surfaceRaised }}
               thumbColor={colors.text}
             />
@@ -226,9 +264,8 @@ export default function SettingsScreen() {
           </Pressable>
         </Section>
 
-        {/* 4 — Feed & Streaming */}
-        <Section title="FEED & STREAMING" icon="globe-outline">
-          <Row label="Stream resolver URL" hint="Empty = WebView / YouTube embed fallback">
+        <Section title="AUDIO STREAMING" icon="musical-notes-outline">
+          <Row label="Online audio resolver" hint="Optional HTTPS service for streaming missing tracks from YouTube Music playlists.">
             <View />
           </Row>
           <TextInput
@@ -241,44 +278,13 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
-          <Row label="AudD API token" hint="1-tap IDENTIFY SONG (empty = anonymous trial)">
-            <View />
-          </Row>
-          <TextInput
-            style={styles.input}
-            value={s.auddToken}
-            onChangeText={(v) => s.set('auddToken', v)}
-            placeholder="AudD api_token (optional)"
-            placeholderTextColor={colors.textFaint}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          <Row label="OpenSubtitles Api-Key" hint="Auto English .srt for movies >10 min">
-            <View />
-          </Row>
-          <TextInput
-            style={styles.input}
-            value={s.opensubKey}
-            onChangeText={(v) => s.set('opensubKey', v)}
-            placeholder="opensubtitles.com Api-Key"
-            placeholderTextColor={colors.textFaint}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
-          <Row label="Pre-buffer next videos" hint="Hidden native players prepare ahead">
-            <Stepper value={s.prebufferCount} onChange={(v) => s.set('prebufferCount', v)} min={0} max={5} />
-          </Row>
-
-          {/* Module 3 — Data Mode Guardrail */}
-          <Row label="Data mode" hint="Rolling pool download guardrail">
+          <Row label="Feed data mode" hint="Controls downloads for offline Feed playback">
             <View style={styles.segment}>
-              {(
-                [
-                  ['WIFI_AGGRESSIVE', 'WI-FI\nAGGRESSIVE'],
-                  ['SMART_MOBILE', 'SMART\nMOBILE'],
-                  ['WIFI_ONLY', 'WI-FI\nONLY'],
-                ] as const
-              ).map(([mode, label]) => (
+              {([
+                ['WIFI_AGGRESSIVE', 'WI-FI'],
+                ['SMART_MOBILE', 'SMART'],
+                ['WIFI_ONLY', 'WI-FI ONLY'],
+              ] as const).map(([mode, label]) => (
                 <Pressable
                   key={mode}
                   style={[styles.segmentItem, s.poolDataMode === mode && styles.segmentItemOn]}
@@ -287,19 +293,17 @@ export default function SettingsScreen() {
                     void btPlayer.poolConfigure(mode, s.poolTargetSize);
                   }}
                 >
-                  <Text style={[styles.segmentText, s.poolDataMode === mode && styles.segmentTextOn, styles.segmentMultiline]}>
-                    {label}
-                  </Text>
+                  <Text style={[styles.segmentText, s.poolDataMode === mode && styles.segmentTextOn]}>{label}</Text>
                 </Pressable>
               ))}
             </View>
           </Row>
-          <Row label="Pool target" hint="Auto-fill goal for the offline video pool">
+          <Row label="Offline Feed pool size" hint="Maximum number of videos kept for offline playback">
             <Stepper
               value={s.poolTargetSize}
-              onChange={(v) => {
-                s.set('poolTargetSize', v);
-                void btPlayer.poolConfigure(s.poolDataMode, v);
+              onChange={(value) => {
+                s.set('poolTargetSize', value);
+                void btPlayer.poolConfigure(s.poolDataMode, value);
               }}
               suffix=" vids"
               step={500}
@@ -309,93 +313,36 @@ export default function SettingsScreen() {
           </Row>
         </Section>
 
-        {/* Connected Accounts (Module 1) */}
-        <Section title="CONNECTED ACCOUNTS" icon="person-circle-outline">
-          <Row
-            label="YouTube / YouTube Music"
-            hint={session.youtube ? 'Personal recommendations + playlists active' : 'Sign in for personalized Shorts & YTM'}
-          >
-            <View style={[styles.dot, { backgroundColor: session.youtube ? colors.success : colors.textFaint }]} />
+        {/* 6 — Stage, Vault & About */}
+        <Section title="YOUTUBE MUSIC ACCOUNT" icon="logo-youtube">
+          <Row label="YouTube Music" hint={youtubeConnected ? 'Signed in for playlist import' : 'Sign in to import your playlists'}>
+            <View style={[styles.dot, { backgroundColor: youtubeConnected ? colors.success : colors.textFaint }]} />
           </Row>
           <View style={styles.fixRow}>
-            <Pressable style={styles.fixBtn} onPress={() => setAuthService('youtube')}>
-              <Text style={styles.fixText}>{session.youtube ? 'RECONNECT' : 'SIGN IN TO YOUTUBE'}</Text>
+            <Pressable style={styles.fixBtn} onPress={() => setAuthOpen(true)}>
+              <Text style={styles.fixText}>{youtubeConnected ? 'RECONNECT' : 'SIGN IN'}</Text>
             </Pressable>
-            {session.youtube ? (
+            {youtubeConnected ? (
               <Pressable
                 style={[styles.fixBtn, styles.signOutBtn]}
                 onPress={() => {
                   void btPlayer.webSessionClear('youtube').then(() => {
-                    const set = useSettings.getState().set;
-                    set('youtubeConnected', false);
-                    // removeAllCookies wipes every service — re-check both.
-                    void refreshSessions();
+                    setYoutubeConnected(false);
+                    useSettings.getState().set('youtubeConnected', false);
+                    void refreshYoutubeMusic();
                   });
                 }}
               >
-                <Text style={styles.signOutText}>SIGN OUT & CLEAR COOKIES</Text>
+                <Text style={styles.signOutText}>SIGN OUT</Text>
               </Pressable>
             ) : null}
           </View>
-          {session.youtube ? (
-            <Text style={styles.connectedLabel}>YOUTUBE CONNECTED</Text>
-          ) : null}
-
-          <Pressable style={styles.refreshBtn} onPress={() => void refreshSessions()}>
+          <Pressable style={styles.refreshBtn} onPress={() => void refreshYoutubeMusic()}>
             <Ionicons name="refresh" size={13} color={colors.textDim} />
-            <Text style={styles.refreshText}>REFRESH SESSION STATUS</Text>
+            <Text style={styles.refreshText}>REFRESH STATUS</Text>
           </Pressable>
         </Section>
 
-        {/* 5 — Video & Subtitles */}
-        <Section title="VIDEO & SUBTITLES" icon="film-outline">
-          <Row label="Default speed">
-            <Stepper
-              value={Math.round(s.defaultSpeed * 100)}
-              onChange={(v) => s.set('defaultSpeed', v / 100)}
-              suffix="%"
-              step={25}
-              min={50}
-              max={200}
-            />
-          </Row>
-          <Row label="Double-tap seek">
-            <View style={styles.segment}>
-              {([5, 10, 15, 30] as const).map((v) => (
-                <Pressable
-                  key={v}
-                  style={[styles.segmentItem, s.doubleTapSeekSec === v && styles.segmentItemOn]}
-                  onPress={() => s.set('doubleTapSeekSec', v)}
-                >
-                  <Text style={[styles.segmentText, s.doubleTapSeekSec === v && styles.segmentTextOn]}>{v}s</Text>
-                </Pressable>
-              ))}
-            </View>
-          </Row>
-          <Row label="Default pinch mode">
-            <View style={styles.segment}>
-              {(['fit', 'fill'] as const).map((v) => (
-                <Pressable
-                  key={v}
-                  style={[styles.segmentItem, s.pinchMode === v && styles.segmentItemOn]}
-                  onPress={() => s.set('pinchMode', v)}
-                >
-                  <Text style={[styles.segmentText, s.pinchMode === v && styles.segmentTextOn]}>{v.toUpperCase()}</Text>
-                </Pressable>
-              ))}
-            </View>
-          </Row>
-          <Row label="Ghost Mode remembers position">
-            <Switch
-              value={s.ghostRememberPosition}
-              onValueChange={(v) => s.set('ghostRememberPosition', v)}
-              trackColor={{ true: colors.cyan, false: colors.surfaceRaised }}
-              thumbColor={colors.text}
-            />
-          </Row>
-        </Section>
-
-        {/* 6 — Stage, Vault & About */}
         <Section title="STAGE, VAULT & ABOUT" icon="hardware-chip-outline">
           <Row label="App theme" hint={`Home + stage skin — ${THEMES[s.theme].label}`}>
             <View style={styles.themeSwatches}>
@@ -456,8 +403,14 @@ export default function SettingsScreen() {
           </View>
         </Section>
       </ScrollView>
-
-      {authService ? <AuthWebView onClose={() => setAuthService(null)} /> : null}
+      {authOpen ? (
+        <AuthWebView
+          onClose={() => {
+            setAuthOpen(false);
+            void refreshYoutubeMusic();
+          }}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

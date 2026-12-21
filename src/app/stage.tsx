@@ -14,9 +14,9 @@ import { ensureVisualizer } from '../hooks/useEngine';
 import { colors, fonts, radius } from '../theme';
 
 /**
- * STAGE MODE — exactly the chosen redesign (portrait):
- * translucent top bar · STAGE MODE display · FFT bars + ribbon over a floor
- * glow · circular transport · EQ + SHARE pills.
+ * STAGE MODE — portrait audio workspace:
+ * translucent top bar · modern vinyl-spectrum disk · circular transport ·
+ * EQ, SHARE, queue and playback controls.
  * Lyrics live behind the top-right button; viz mode / sleep / volume moved to
  * Settings so the stage stays clean.
  */
@@ -105,7 +105,6 @@ export default function StageScreen() {
         },
         onPanResponderTerminate: () => setScrubPct(null),
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
   const fmtT = (ms: number) => {
@@ -158,13 +157,9 @@ export default function StageScreen() {
     const y = Math.max(0, lyricIdx * 34 - 70);
     lyricsScrollRef.current?.scrollTo({ y, animated: true });
   }, [lyricIdx, lyricsOpen]);
-  const preset = useSettings((s) => s.activePreset);
-
   useEffect(() => {
     void ensureVisualizer();
   }, []);
-
-  const musungo = preset === 'musungo';
 
   const shareTrack = () => {
     const msg = `${current?.title ?? 'BT Player'}${current?.artist ? ` — ${current.artist}` : ''}`;
@@ -209,7 +204,7 @@ export default function StageScreen() {
             </Text>
             <View style={styles.brandRuleRow}>
               <View style={styles.brandRuleL} />
-              <Text style={styles.brandTag}>{musungo ? 'MUSUNGO TUNED · FEEL THE MUSIC' : 'FEEL THE MUSIC'}</Text>
+              <Text style={styles.brandTag}>FEEL THE MUSIC</Text>
               <View style={styles.brandRuleR} />
             </View>
           </Animated.View>
@@ -321,7 +316,7 @@ export default function StageScreen() {
               color={repeatMode > 0 ? colors.accent : colors.text}
             />
             <Text style={[styles.pillText, repeatMode > 0 && { color: colors.accent }]}>
-              {repeatMode === 0 ? 'REPEAT' : repeatMode === 1 ? 'ALL' : 'ONE'}
+              {repeatMode === 0 ? 'OFF' : repeatMode === 1 ? 'ALL' : 'ONE'}
             </Text>
           </Pressable>
           <Pressable

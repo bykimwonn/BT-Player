@@ -6,7 +6,6 @@ import { useRouter } from 'expo-router';
 import { SegmentedSwitcher, type Workspace } from '../components/SegmentedSwitcher';
 import { MiniPlayerPill } from '../components/MiniPlayerPill';
 import { MusicScreen } from '../screens/MusicScreen';
-import { VideoScreen } from '../screens/VideoScreen';
 import { FeedScreen } from '../screens/FeedScreen';
 import { ShareActionsSheet } from '../screens/ShareActionsSheet';
 import { onSharedText, consumeSharedText, type SharedPayload } from '../services/shareReceiver';
@@ -19,7 +18,7 @@ import { useFeed } from '../stores/feedStore';
 import { resolveFeed } from '../services/streamResolver';
 import { colors, fonts } from '../theme';
 
-/** Home: top segmented switcher + Settings gear + Vault, three workspaces, mini-player. */
+/** Home: top segmented switcher + Settings gear + Vault, Music and Feed workspaces, mini-player. */
 export default function HomeScreen() {
   const router = useRouter();
   const [workspace, setWorkspace] = useState<Workspace>('MUSIC');
@@ -101,7 +100,6 @@ export default function HomeScreen() {
 
       <View style={styles.content}>
         {workspace === 'MUSIC' ? <MusicScreen /> : null}
-        {workspace === 'VIDEO' ? <VideoScreen /> : null}
         {workspace === 'FEED' ? <FeedScreen /> : null}
       </View>
 

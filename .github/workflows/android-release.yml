@@ -49,6 +49,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Generate native project (prebuild)
+        id: native_prebuild
         run: npx expo prebuild --platform android --no-install
 
       - name: Configure release signing
@@ -103,7 +104,8 @@ jobs:
           set_prop org.gradle.parallel false
           set_prop kotlin.compiler.execution.strategy in-process
           set_prop android.enableMinifyInReleaseBuilds false
-          set_prop reactNativeArchitectures arm64-v8a
+          # Package both common ARM ABIs so the APK also installs on 32-bit Android devices.
+          set_prop reactNativeArchitectures "armeabi-v7a,arm64-v8a"
           echo "--- gradle.properties ---"
           cat gradle.properties
 
@@ -145,7 +147,7 @@ jobs:
           OUT="$GITHUB_WORKSPACE/engine-deps.txt"
           {
             echo "=== engine deps on classpath ==="
-            ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|nextlib|media3-ui|media3-exoplayer" | head -20
+            ./gradlew -q :bt-player-core:dependencies --configuration releaseCompileClasspath 2>/dev/null | grep -E "mlkit|media3-exoplayer" | head -20
             echo "=== mlkit files in gradle cache ==="
             find /home/runner/.gradle/caches/modules-2/files-2.1/com.google.mlkit -type f 2>/dev/null | head -25
             echo "=== aar class contents ==="
@@ -158,6 +160,8 @@ jobs:
           echo "::notice title=Engine dependency diagnostics::$(cat "$OUT.oneline")"
 
       - name: Build release APK
+        id: release_apk_build
+        if: always() && steps.native_prebuild.outcome == 'success'
         working-directory: android
         timeout-minutes: 50
         env:
@@ -165,93 +169,94 @@ jobs:
           NODE_OPTIONS: "--max-old-space-size=1536"
         run: |
           status=0
-          cat > /tmp/kotlincp.gradle <<'GRADLE'
-          allprojects { proj ->
-            proj.afterEvaluate {
-              proj.tasks.configureEach { t ->
-                if (t.getClass().getName().contains("KotlinCompile") && t.project.path == ":bt-player-core") {
-                  t.doFirst {
-                    try {
-                      def cfg = t.project.configurations.findByName("releaseCompileClasspath")
-                      if (cfg != null) {
-                        def fs = cfg.files
-                        def ml = fs.findAll { it.name.toLowerCase().contains("mlkit") }
-                        logger.lifecycle("CFG-SIZE: " + fs.size() + " MLKIT: " + ml.collect { it.name })
-                      }
-                    } catch (Throwable e) {
-                      def causes = []
-                      def cur = e
-                      while (cur != null) { causes << (cur.getClass().getSimpleName() + ": " + cur.message); cur = cur.cause }
-                      logger.lifecycle("CFG-ERR: " + causes.join(" <<< "))
-                    }
-                    try {
-                      def ms = t.getClass().getMethods().findAll { (it.name.toLowerCase().contains("classpath") || it.name.toLowerCase().contains("libraries")) && it.parameterCount == 0 }
-                      ms.each { mm ->
-                        try {
-                          def v = mm.invoke(t)
-                          def names = v.collect { it instanceof java.io.File ? it.name : it.toString() }
-                          def mln = names.findAll { it.toLowerCase().contains("mlkit") }
-                          logger.lifecycle("KCP-M " + mm.name + " total=" + names.size() + " mlkit=" + mln)
-                          if (mm.name == "getLibraries") {
-                            v.each { f ->
-                              if (f instanceof java.io.File && (f.name.startsWith("translate-") || f.name.startsWith("language-id-") || f.name.startsWith("common-18"))) {
-                                def z = null
-                                try {
-                                  z = new java.util.zip.ZipFile(f)
-                                  def cnt = 0
-                                  def sample = []
-                                  def en = z.entries()
-                                  while (en.hasMoreElements()) {
-                                    def e = en.nextElement()
-                                    if (!e.isDirectory()) {
-                                      cnt++
-                                      if (e.name.contains("mlkit") && sample.size() < 6) sample << e.name + ":" + e.size
-                                    }
-                                  }
-                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " entries=" + cnt + " mlkitSample=" + sample)
-                                } catch (Throwable ze) {
-                                  logger.lifecycle("JARCHK " + f.name + " exists=" + f.exists() + " len=" + f.length() + " ZIPERR=" + ze.getClass().getSimpleName() + ": " + ze.message)
-                                } finally {
-                                  try { z?.close() } catch (Throwable ignore) {}
-                                }
-                              }
-                            }
-                          }
-                        } catch (Throwable e2) {
-                          logger.lifecycle("KCP-MERR " + mm.name + " " + e2.getClass().getSimpleName())
-                        }
-                      }
-                    } catch (Throwable e) {
-                      logger.lifecycle("KCP-ERR: " + e.getClass().getSimpleName() + ": " + e.message)
-                    }
-                  }
-                }
-              }
-            }
-          }
-          GRADLE
-          nice -n 5 ./gradlew assembleRelease -I /tmp/kotlincp.gradle --console=plain --max-workers=1 \
+          nice -n 5 ./gradlew assembleRelease --console=plain --max-workers=1 \
             -Pkotlin.compiler.execution.strategy=in-process > "$RUNNER_TEMP/gradle.log" 2>&1 || status=$?
           echo "gradle exit: $status"
           if [ "$status" -ne 0 ]; then
             exit "$status"
           fi
           echo "assembleRelease OK"
+          APK="app/build/outputs/apk/release/app-release.apk"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "Android SDK path is not set"
+            exit 1
+          fi
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          ZIPALIGN="$(find "$SDK_ROOT/build-tools" -type f -name zipalign | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ] || [ -z "$AAPT" ] || [ -z "$ZIPALIGN" ]; then
+            echo "Android build-tools apksigner/aapt/zipalign were not found"
+            exit 1
+          fi
+          if ! "$ZIPALIGN" -c -v 4 "$APK" > "$RUNNER_TEMP/apk-zipalign.txt" 2>&1; then
+            echo "::error title=APK alignment validation::$(tr '\n' '|' < "$RUNNER_TEMP/apk-zipalign.txt" | head -c 2000)"
+            exit 1
+          fi
+          if ! "$APKSIGNER" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-signature.txt" 2>&1; then
+            echo "::error title=APK signature validation::$(tr '\n' '|' < "$RUNNER_TEMP/apk-signature.txt" | head -c 3000)"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/apk-signature.txt"
+          if ! "$AAPT" dump badging "$APK" > "$RUNNER_TEMP/apk-badging.txt" 2>&1; then
+            echo "::error title=APK package inspection::$(tr '\n' '|' < "$RUNNER_TEMP/apk-badging.txt" | head -c 3000)"
+            exit 1
+          fi
+          head -n 8 "$RUNNER_TEMP/apk-badging.txt"
+          if ! grep -q "package: name='com.btplayer.app'" "$RUNNER_TEMP/apk-badging.txt"; then
+            echo "::error title=APK validation::Unexpected application package in APK"
+            exit 1
+          fi
+          EXPECTED_VERSION_CODE="$(node -p "require('../app.json').expo.android.versionCode")"
+          if ! grep -q "versionCode='$EXPECTED_VERSION_CODE'" "$RUNNER_TEMP/apk-badging.txt"; then
+            echo "::error title=APK validation::Expected versionCode $EXPECTED_VERSION_CODE, badging output was $(head -n 1 "$RUNNER_TEMP/apk-badging.txt")"
+            exit 1
+          fi
+          {
+            echo "### APK signature and package validation"
+            echo '```text'
+            cat "$RUNNER_TEMP/apk-signature.txt"
+            head -n 8 "$RUNNER_TEMP/apk-badging.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          touch "$RUNNER_TEMP/apk-validation-passed"
 
       - name: Collect build failure diagnostics
         if: always()
         env:
           GH_PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if [ -f "$GITHUB_WORKSPACE/android/app/build/outputs/apk/release/app-release.apk" ]; then
-            echo "APK present - build succeeded, nothing to collect"
+          if [ -f "$RUNNER_TEMP/apk-validation-passed" ]; then
+            echo "APK build and package/signature validation passed"
             exit 0
           fi
           LOG="$RUNNER_TEMP/gradle.log"
+          if [ -f "$LOG" ]; then
+            tail -n 180 "$LOG"
+            SUMMARY=$(grep -E '(^e: |e: file://|FAILURE:|What went wrong:|Execution failed for|Could not resolve|Could not find|Unresolved reference|^> Task .* FAILED)' "$LOG" | tail -n 50 | tr '\n' '|' | tail -c 5000)
+            if [ -n "$SUMMARY" ]; then
+              echo "::error title=Gradle build failure::$SUMMARY"
+            else
+              echo "::error title=Gradle build failure::$(tail -n 60 "$LOG" | tr '\n' '|' | tail -c 5000)"
+            fi
+          else
+            echo "::error title=Build diagnostics::Gradle log was not created"
+          fi
+          for DETAIL in "$RUNNER_TEMP/apk-signature.txt" "$RUNNER_TEMP/apk-badging.txt"; do
+            if [ -f "$DETAIL" ]; then
+              echo "=== $(basename "$DETAIL") ==="
+              cat "$DETAIL"
+              echo "::error title=APK post-build detail::$(tr '\n' '|' < "$DETAIL" | head -c 3000)"
+            fi
+          done
           {
             echo "### Build diagnostics"
+            echo '```text'
+            if [ -f "$LOG" ]; then tail -n 180 "$LOG"; fi
+            if [ -f "$RUNNER_TEMP/apk-signature.txt" ]; then cat "$RUNNER_TEMP/apk-signature.txt"; fi
+            if [ -f "$RUNNER_TEMP/apk-badging.txt" ]; then cat "$RUNNER_TEMP/apk-badging.txt"; fi
             echo '```'
-            echo "diagnostics collection done"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish APK to release-apk branch
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
@@ -271,9 +276,38 @@ jobs:
           echo "APK pushed to release-apk branch"
 
       - name: Upload release APK
+        id: upload_apk
+        if: always() && steps.release_apk_build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: BT-Player-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 14
+
+      - name: Publish APK artifact link
+        if: always() && steps.upload_apk.outcome == 'success'
+        env:
+          APK_ARTIFACT_URL: ${{ steps.upload_apk.outputs['artifact-url'] }}
+        run: |
+          echo "APK artifact: $APK_ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish direct APK download
+        if: always() && steps.release_apk_build.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          short_sha="${SOURCE_SHA:0:12}"
+          tag="bt-player-apk-${short_sha}"
+          apk="android/app/build/outputs/apk/release/app-release.apk"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$apk" --clobber
+          else
+            gh release create "$tag" "$apk" \
+              --target "$SOURCE_SHA" \
+              --prerelease \
+              --title "BT Player APK ${short_sha}" \
+              --notes "Installable APK built from commit ${SOURCE_SHA}."
+          fi
+          echo "Direct APK download: https://${GITHUB_REPOSITORY}/releases/download/${tag}/app-release.apk" >> "$GITHUB_STEP_SUMMARY"

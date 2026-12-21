@@ -24,8 +24,7 @@ import {
   invalidateStreamUrl,
 } from '../services/streamResolver';
 import { btPlayer } from '../native/btPlayer';
-import { enterGhostMode } from '../hooks/useEngine';
-import { setPipOwner, getPipOwner } from '../hooks/useEngine';
+import { enterGhostMode, setPipOwner, getPipOwner } from '../hooks/useEngine';
 import { useIdentify, IdentifyFab } from '../components/IdentifyFab';
 import { useLiveCaptions, prepareTranslation, type Caption } from '../services/translate';
 import { usePathname } from 'expo-router';

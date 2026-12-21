@@ -6,262 +6,245 @@ import { BIN_COUNT, detectKick, getFft } from '../stores/fftStore';
 import { useSettings } from '../stores/settingsStore';
 import { colors } from '../theme';
 
-/**
- * Stage — modern DISK visualizer (user-chosen direction: a disk, not waves).
- *
- * A centered record-style disk:
- *   · radial spectrum ticks around the rim (per-frame normalized, so bars
- *     always show real relative dynamics — no more saturated "orange wall")
- *   · a bass-breathing outer ring + kick flash
- *   · a slowly spinning groove arc (record rotation, speeds up with energy)
- *   · a glowing core with accent knob
- *
- * Every frame is built on the JS thread from the FFT ring buffer and handed
- * to Skia as plain paths — no shared values, no worklets, no frame callbacks
- * (the crash classes from earlier builds are structurally impossible here).
- */
+const TICK_COUNT = 56;
+const FRAME_INTERVAL_MS = 1000 / 24;
+const EMPTY_PATH = Skia.PathBuilder.Make().build();
 
-const TICKS = 48;
-const FPS_INTERVAL = 1000 / 30;
-
-/** Coerce anything from persisted state / events into a finite number. */
-function n(v: unknown): number {
-  const x = Number(v);
-  return Number.isFinite(x) ? x : 0;
+function finite(value: unknown): number {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
 }
 
-function avgRange(fft: Float32Array, from: number, to: number): number {
-  let s = 0;
-  let cnt = 0;
-  const hi = Math.min(to, fft.length);
-  for (let i = from; i < hi; i++) {
-    s += n(fft[i]);
-    cnt++;
+function average(fft: Float32Array, from: number, to: number): number {
+  let sum = 0;
+  let count = 0;
+  for (let i = from; i < Math.min(to, fft.length); i++) {
+    sum += Math.max(0, Math.min(255, finite(fft[i]))) / 255;
+    count++;
   }
-  return cnt ? s / cnt / 255 : 0;
+  return count ? sum / count : 0;
 }
 
-/**
- * Radial spectrum ticks — each tick's length is relative to the CURRENT
- * loudest bin (floor-clamped so silence doesn't explode), which is what
- * gives the disk real, readable motion instead of a uniform wall.
- */
-function buildTicks(cx: number, cy: number, R: number, fft: Float32Array): SkPath {
-  let maxV = 0;
-  for (let i = 0; i < BIN_COUNT; i++) maxV = Math.max(maxV, n(fft[i]));
-  const norm = Math.max(70, maxV); // floor keeps quiet passages from exploding
-  const r0 = R * 1.1;
-  const p = Skia.PathBuilder.Make();
-  for (let i = 0; i < TICKS; i++) {
-    const a = -Math.PI / 2 + (i / TICKS) * Math.PI * 2;
-    // Log-ish weighting across the 64 native bins (bass gets visual room).
-    const idx = Math.floor(Math.pow(i / (TICKS - 1), 1.3) * (BIN_COUNT - 1));
-    const v = Math.min(1, n(fft[idx]) / norm);
-    const len = R * (0.08 + v * 0.5);
-    const cos = Math.cos(a);
-    const sin = Math.sin(a);
-    p.moveTo(cx + cos * r0, cy + sin * r0);
-    p.lineTo(cx + cos * (r0 + len), cy + sin * (r0 + len));
+/** Build the two radial spectrum layers; all coordinates are finite and bounded. */
+function buildSpectrum(cx: number, cy: number, radius: number, fft: Float32Array) {
+  let maximum = 0;
+  for (let i = 0; i < Math.min(BIN_COUNT, fft.length); i++) {
+    maximum = Math.max(maximum, finite(fft[i]));
   }
-  return p.build();
+  const scale = Math.max(64, maximum);
+  const bass = Skia.PathBuilder.Make();
+  const high = Skia.PathBuilder.Make();
+
+  for (let i = 0; i < TICK_COUNT; i++) {
+    const angle = -Math.PI / 2 + (i / TICK_COUNT) * Math.PI * 2;
+    const bin = Math.floor(Math.pow(i / (TICK_COUNT - 1), 1.22) * (BIN_COUNT - 1));
+    const level = Math.max(0, Math.min(1, finite(fft[bin]) / scale));
+    const inner = radius * 1.08;
+    const length = radius * (0.045 + level * 0.34);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const path = bin < 18 ? bass : high;
+    path.moveTo(cx + cos * inner, cy + sin * inner);
+    path.lineTo(cx + cos * (inner + length), cy + sin * (inner + length));
+  }
+
+  return { bass: bass.build(), high: high.build() };
 }
 
-/** Spinning groove arc — the "record turning" cue. */
-function buildGroove(cx: number, cy: number, R: number, angleDeg: number): SkPath {
-  const r = R * 0.82;
-  const p = Skia.PathBuilder.Make();
-  p.addArc({ x: cx - r, y: cy - r, width: r * 2, height: r * 2 }, angleDeg, 130);
-  return p.build();
+function buildArc(cx: number, cy: number, radius: number, start: number): SkPath {
+  const path = Skia.PathBuilder.Make();
+  const r = radius * 0.91;
+  path.addArc({ x: cx - r, y: cy - r, width: r * 2, height: r * 2 }, start, 78);
+  return path.build();
 }
 
 type Frame = {
-  ticks: SkPath;
-  groove: SkPath;
   cx: number;
   cy: number;
-  R: number;
-  bassRingR: number;
-  coreGlowR: number;
-  coreGlowO: number;
-  kick: number;
+  radius: number;
+  bassSpectrum: SkPath;
+  highSpectrum: SkPath;
+  grooveArc: SkPath;
+  bass: number;
   energy: number;
+  kick: number;
 };
 
-const EMPTY: Frame = {
-  ticks: Skia.PathBuilder.Make().build(),
-  groove: Skia.PathBuilder.Make().build(),
+const EMPTY_FRAME: Frame = {
   cx: 0,
   cy: 0,
-  R: 0,
-  bassRingR: 0,
-  coreGlowR: 0,
-  coreGlowO: 0,
-  kick: 0,
+  radius: 0,
+  bassSpectrum: EMPTY_PATH,
+  highSpectrum: EMPTY_PATH,
+  grooveArc: EMPTY_PATH,
+  bass: 0,
   energy: 0,
+  kick: 0,
 };
 
+/**
+ * Stable Skia-only vinyl stage. The Canvas is never wrapped in a 3D-transformed
+ * native view (which can be clipped or disappear on some Android GPUs). Motion
+ * changes only the artwork's focal point; spectrum paths are safely bounded.
+ */
 export function StageVisualizer({ active = true }: { active?: boolean }) {
-  const gyroOn = useSettings((s) => s.stageGyroTilt);
-
-  const [frame, setFrame] = useState<Frame>(EMPTY);
-  const [tilt, setTilt] = useState({ x: 0, y: 0 });
+  const gyroOn = useSettings((settings) => settings.stageGyroTilt);
+  const [frame, setFrame] = useState<Frame>(EMPTY_FRAME);
+  const sizeRef = useRef({ width: 0, height: 0 });
+  const tiltRef = useRef({ x: 0, y: 0 });
   const activeRef = useRef(active);
+
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
 
-  // — 30 fps JS render loop: build the disk frame from the FFT buffer —
   useEffect(() => {
     if (!active) return;
     let raf = 0;
-    let last = 0;
+    let previousFrameAt = 0;
     let pulseUntil = 0;
-    let grooveAngle = 0;
-    const tick = (t: number) => {
-      raf = requestAnimationFrame(tick);
-      if (t - last < FPS_INTERVAL) return;
-      last = t;
-      if (!activeRef.current) return;
-      const fft = getFft();
-      const w = n(sizeRef.current.width) || 1;
-      const h = n(sizeRef.current.height) || 1;
-      const R = Math.min(w, h) * 0.26;
-      const cx = w / 2;
-      const cy = h * 0.46;
-      const bass = avgRange(fft, 0, 6);
-      const energy = avgRange(fft, 0, BIN_COUNT);
-      if (detectKick(fft)) pulseUntil = t + 160;
-      const kick = t < pulseUntil ? 1 - (pulseUntil - t) / 160 : 0;
-      grooveAngle = (grooveAngle + 1.6 + energy * 5 + kick * 8) % 360;
-      setFrame({
-        ticks: buildTicks(cx, cy, R, fft),
-        groove: buildGroove(cx, cy, R, grooveAngle),
-        cx,
-        cy,
-        R,
-        bassRingR: R * (1.62 + bass * 0.16 + kick * 0.05),
-        coreGlowR: R * (0.42 + bass * 0.14 + kick * 0.06),
-        coreGlowO: 0.14 + bass * 0.3 + kick * 0.2,
-        kick,
-        energy,
-      });
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+    let rotation = 0;
 
-  // — layout size (numbers only) —
-  const sizeRef = useRef({ width: 1, height: 1 });
-  const onLayout = (e: { nativeEvent: { layout: { width: number; height: number } } }) => {
-    const w = n(e.nativeEvent.layout.width);
-    const h = n(e.nativeEvent.layout.height);
-    if (w > 0 && h > 0) sizeRef.current = { width: w, height: h };
-  };
+    const draw = (timestamp: number) => {
+      raf = requestAnimationFrame(draw);
+      if (!activeRef.current || timestamp - previousFrameAt < FRAME_INTERVAL_MS) return;
+      previousFrameAt = timestamp;
 
-  // — gyro tilt → plain RN view transform (RN accepts rotate strings; Skia does not) —
-  useEffect(() => {
-    if (!gyroOn || !active) {
-      setTilt({ x: 0, y: 0 });
-      return;
-    }
-    let sub: { remove: () => void } | null = null;
-    let alive = true;
-    (async () => {
+      const { width, height } = sizeRef.current;
+      if (!(width > 0 && height > 0)) return;
+
       try {
-        const ok = await DeviceMotion.isAvailableAsync();
-        if (!ok || !alive) return;
-        DeviceMotion.setUpdateInterval(80);
-        sub = DeviceMotion.addListener((m) => {
-          const gamma = n(m.rotation?.gamma);
-          const beta = n(m.rotation?.beta);
-          setTilt({
-            x: Math.max(-8, Math.min(8, (gamma / (Math.PI / 3)) * 8)),
-            y: Math.max(-6, Math.min(6, ((beta - Math.PI / 2) / (Math.PI / 4)) * 6)),
-          });
+        const fft = getFft();
+        const radius = Math.min(width, height) * 0.275;
+        if (!Number.isFinite(radius) || radius < 1) return;
+
+        // Gyro produces only a small parallax; it never rotates the Canvas view.
+        const cx = width * (0.5 + tiltRef.current.x * 0.0015);
+        const cy = height * (0.465 + tiltRef.current.y * 0.0012);
+        const bass = average(fft, 0, 7);
+        const energy = average(fft, 0, BIN_COUNT);
+        if (detectKick(fft)) pulseUntil = timestamp + 180;
+        const kick = timestamp < pulseUntil ? 1 - (pulseUntil - timestamp) / 180 : 0;
+        rotation = (rotation + 0.9 + energy * 3.2 + kick * 4.5) % 360;
+        const spectrum = buildSpectrum(cx, cy, radius, fft);
+
+        setFrame({
+          cx,
+          cy,
+          radius,
+          bassSpectrum: spectrum.bass,
+          highSpectrum: spectrum.high,
+          grooveArc: buildArc(cx, cy, radius, rotation),
+          bass,
+          energy,
+          kick,
         });
       } catch {
-        /* no sensors — static stage */
+        // A malformed sensor/FFT frame should skip one draw, not blank Stage.
+      }
+    };
+
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+
+  useEffect(() => {
+    if (!gyroOn || !active) {
+      tiltRef.current = { x: 0, y: 0 };
+      return;
+    }
+
+    let subscription: { remove: () => void } | null = null;
+    let mounted = true;
+    void (async () => {
+      try {
+        if (!(await DeviceMotion.isAvailableAsync()) || !mounted) return;
+        DeviceMotion.setUpdateInterval(120);
+        subscription = DeviceMotion.addListener((motion) => {
+          const gamma = finite(motion.rotation?.gamma);
+          const beta = finite(motion.rotation?.beta);
+          tiltRef.current = {
+            x: Math.max(-8, Math.min(8, (gamma / (Math.PI / 3)) * 8)),
+            y: Math.max(-6, Math.min(6, ((beta - Math.PI / 2) / (Math.PI / 4)) * 6)),
+          };
+        });
+      } catch {
+        // Gyroscope is optional; the artwork remains static without it.
       }
     })();
+
     return () => {
-      alive = false;
-      sub?.remove();
+      mounted = false;
+      subscription?.remove();
     };
   }, [gyroOn, active]);
 
-  const { cx, cy, R } = frame;
+  const { cx, cy, radius } = frame;
+  const outerPulseRadius = radius * (1.055 + frame.bass * 0.04 + frame.kick * 0.06);
+  const glowOpacity = Math.min(0.17, 0.035 + frame.energy * 0.09 + frame.kick * 0.035);
 
   return (
-    <View
-      style={StyleSheet.absoluteFill}
-      pointerEvents="none"
-      onLayout={onLayout}
-    >
-      <View
-        style={[
-          StyleSheet.absoluteFill,
-          {
-            transform: [
-              { perspective: 900 },
-              { rotateY: `${tilt.x}deg` },
-              { rotateX: `${tilt.y}deg` },
-            ],
-          },
-        ]}
-      >
-        <Canvas style={StyleSheet.absoluteFill}>
-          <Fill color={colors.bg} />
-          {/* ambient glow stack — breathes with the music */}
-          <Circle cx={cx} cy={cy} r={R * 1.9} color={colors.accent} opacity={0.04 + frame.energy * 0.05} />
-          <Circle cx={cx} cy={cy} r={R * 1.45} color={colors.accent} opacity={0.05 + frame.energy * 0.06} />
-          {/* bass breathing ring */}
-          <Circle
-            cx={cx}
-            cy={cy}
-            r={frame.bassRingR}
-            style="stroke"
-            strokeWidth={2 + frame.energy * 3}
-            color={colors.accent}
-            opacity={0.5 + frame.energy * 0.3}
-          />
-          {/* kick flash — white ring bursts outward on the beat */}
-          {frame.kick > 0 ? (
+    <View style={styles.fill} pointerEvents="none" onLayout={(event) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
+        sizeRef.current = { width, height };
+      }
+    }}>
+      <Canvas style={styles.fill}>
+        <Fill color={colors.bg} />
+        {radius > 0 ? (
+          <>
+            {/* Soft ambient halo, bass ring and beat response. */}
+            <Circle cx={cx} cy={cy} r={radius * 1.72} color={colors.accent} opacity={glowOpacity * 0.45} />
+            <Circle cx={cx} cy={cy} r={radius * 1.34} color={colors.cyan} opacity={glowOpacity * 0.32} />
             <Circle
               cx={cx}
               cy={cy}
-              r={frame.bassRingR + 4 + frame.kick * 14}
+              r={outerPulseRadius}
               style="stroke"
-              strokeWidth={2}
-              color={colors.text}
-              opacity={frame.kick * 0.55}
+              strokeWidth={1.5 + frame.energy * 2}
+              color={colors.accent}
+              opacity={0.38 + frame.energy * 0.28}
             />
-          ) : null}
-          {/* radial spectrum ticks */}
-          <Path
-            path={frame.ticks}
-            style="stroke"
-            strokeWidth={3.5}
-            strokeCap="round"
-            color={colors.accent}
-            opacity={0.92}
-          />
-          {/* spinning groove arc */}
-          <Path
-            path={frame.groove}
-            style="stroke"
-            strokeWidth={2}
-            strokeCap="round"
-            color={colors.text}
-            opacity={0.45}
-          />
-          {/* disk core */}
-          <Circle cx={cx} cy={cy} r={R * 0.52} color={colors.surface} />
-          <Circle cx={cx} cy={cy} r={frame.coreGlowR} color={colors.accent} opacity={frame.coreGlowO} />
-          <Circle cx={cx} cy={cy} r={R * 0.17} color={colors.accent} opacity={0.95} />
-          <Circle cx={cx} cy={cy} r={R * 0.055} color={colors.text} opacity={0.9} />
-        </Canvas>
-      </View>
+            {frame.kick > 0 ? (
+              <Circle
+                cx={cx}
+                cy={cy}
+                r={outerPulseRadius + 5 + frame.kick * 11}
+                style="stroke"
+                strokeWidth={1.6}
+                color={colors.text}
+                opacity={frame.kick * 0.48}
+              />
+            ) : null}
+
+            {/* Vinyl body and fine concentric grooves. */}
+            <Circle cx={cx} cy={cy} r={radius} color="#0B0E13" />
+            <Circle cx={cx} cy={cy} r={radius * 0.985} style="stroke" strokeWidth={1} color={colors.text} opacity={0.18} />
+            <Circle cx={cx} cy={cy} r={radius * 0.94} style="stroke" strokeWidth={1} color={colors.text} opacity={0.12} />
+            <Circle cx={cx} cy={cy} r={radius * 0.89} style="stroke" strokeWidth={1} color={colors.text} opacity={0.095} />
+            <Circle cx={cx} cy={cy} r={radius * 0.83} style="stroke" strokeWidth={1} color={colors.text} opacity={0.08} />
+            <Circle cx={cx} cy={cy} r={radius * 0.76} style="stroke" strokeWidth={1} color={colors.text} opacity={0.07} />
+            <Circle cx={cx} cy={cy} r={radius * 0.68} style="stroke" strokeWidth={1} color={colors.text} opacity={0.06} />
+            <Path path={frame.grooveArc} style="stroke" strokeWidth={3} strokeCap="round" color={colors.accent} opacity={0.82} />
+
+            {/* Radial spectrum outside the record: bass and high bands have distinct tones. */}
+            <Path path={frame.bassSpectrum} style="stroke" strokeWidth={3.2} strokeCap="round" color={colors.accent} opacity={0.94} />
+            <Path path={frame.highSpectrum} style="stroke" strokeWidth={2.4} strokeCap="round" color={colors.cyan} opacity={0.88} />
+
+            {/* Modern two-tone label, bevel ring, spindle and center highlight. */}
+            <Circle cx={cx} cy={cy} r={radius * 0.47} color={colors.surface} />
+            <Circle cx={cx} cy={cy} r={radius * 0.44} style="stroke" strokeWidth={1} color={colors.text} opacity={0.25} />
+            <Circle cx={cx} cy={cy} r={radius * 0.37} color={colors.accent} opacity={0.12 + frame.bass * 0.08} />
+            <Circle cx={cx} cy={cy} r={radius * 0.29} style="stroke" strokeWidth={1.5} color={colors.accent} opacity={0.78} />
+            <Circle cx={cx} cy={cy} r={radius * 0.19} color={colors.accent} opacity={0.9} />
+            <Circle cx={cx} cy={cy} r={radius * 0.075} color={colors.surface} opacity={0.95} />
+            <Circle cx={cx} cy={cy} r={radius * 0.026} color={colors.text} opacity={0.9} />
+          </>
+        ) : null}
+      </Canvas>
     </View>
   );
 }
+
+const styles = StyleSheet.create({ fill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 } });
