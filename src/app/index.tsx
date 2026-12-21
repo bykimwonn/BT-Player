@@ -3,8 +3,10 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { SegmentedSwitcher, type Workspace } from '../components/SegmentedSwitcher';
 import { MiniPlayerPill } from '../components/MiniPlayerPill';
 import { MusicScreen } from '../screens/MusicScreen';
+import { FeedScreen } from '../screens/FeedScreen';
 import { ShareActionsSheet } from '../screens/ShareActionsSheet';
 import { onSharedText, consumeSharedText, type SharedPayload } from '../services/shareReceiver';
 import { scanLibrary } from '../services/mediaScanner';
@@ -12,13 +14,17 @@ import { useSettings } from '../stores/settingsStore';
 import { usePlayer } from '../stores/playerStore';
 import { playAudioQueue } from '../hooks/useEngine';
 import { fmt } from '../components/WaveformScrubber';
+import { useFeed } from '../stores/feedStore';
+import { resolveFeed } from '../services/streamResolver';
 import { colors, fonts } from '../theme';
 
-/** Music home with Settings, Vault, resume card and mini-player. */
+/** Home: top segmented switcher + Settings gear + Vault, Music and Feed workspaces, mini-player. */
 export default function HomeScreen() {
   const router = useRouter();
+  const [workspace, setWorkspace] = useState<Workspace>('MUSIC');
   const [share, setShare] = useState<SharedPayload | null>(null);
   const autoScan = useSettings((s) => s.autoScanOnLaunch);
+  const feedTopic = useFeed((s) => s.topic);
   const current = usePlayer((s) => s.current);
   const playing = usePlayer((s) => s.playing);
   const lastSession = useSettings((s) => s.lastSession);
@@ -63,25 +69,38 @@ export default function HomeScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (workspace === 'FEED') void resolveFeed(feedTopic);
+  }, [workspace, feedTopic]);
+
   return (
     <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
-      <View style={styles.header}>
-        <View style={styles.wordmarkBlock}>
-          <Text style={styles.wordmark}>BT PLAYER</Text>
-          <View style={styles.wordmarkRule} />
+      {/* Wordmark header — hidden on FEED so the feed runs full screen
+          (its own ⋮ menu holds source/pool/sign-in/topic options). */}
+      {workspace !== 'FEED' ? (
+        <View style={styles.header}>
+          <View style={styles.wordmarkBlock}>
+            <Text style={styles.wordmark}>BT PLAYER</Text>
+            <View style={styles.wordmarkRule} />
+          </View>
+          <View style={styles.headerIcons}>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
+              <Ionicons name="lock-closed-outline" size={18} color={colors.cyan} />
+            </Pressable>
+            <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
+              <Ionicons name="settings-outline" size={18} color={colors.text} />
+            </Pressable>
+          </View>
         </View>
-        <View style={styles.headerIcons}>
-          <Pressable style={styles.iconBtn} onPress={() => router.push('/vault')} hitSlop={8}>
-            <Ionicons name="lock-closed-outline" size={18} color={colors.cyan} />
-          </Pressable>
-          <Pressable style={styles.iconBtn} onPress={() => router.push('/settings')} hitSlop={8}>
-            <Ionicons name="settings-outline" size={18} color={colors.text} />
-          </Pressable>
-        </View>
+      ) : null}
+
+      <View style={styles.tabsRow}>
+        <SegmentedSwitcher value={workspace} onChange={setWorkspace} />
       </View>
 
       <View style={styles.content}>
-        <MusicScreen />
+        {workspace === 'MUSIC' ? <MusicScreen /> : null}
+        {workspace === 'FEED' ? <FeedScreen /> : null}
       </View>
 
       {lastSession && !current?.id ? (

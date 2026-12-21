@@ -119,6 +119,31 @@ export const btPlayer = {
   webPost: (url: string, body: string): Promise<string> => BtPlayerCore.webPost(url, body),
 
   deleteMedia: (uri: string): Promise<boolean> => BtPlayerCore.deleteMedia(uri),
+  // — Feed pool —
+  poolAddCandidates: (items: unknown[]): Promise<number> => BtPlayerCore.poolAddCandidates(JSON.stringify(items)),
+  poolStatus: (): Promise<string> => BtPlayerCore.poolStatus(),
+  poolList: (offset: number, limit: number): Promise<string> => BtPlayerCore.poolList(offset, limit),
+  poolMarkWatched: (videoId: string, currentIndex: number): Promise<void> =>
+    BtPlayerCore.poolMarkWatched(videoId, currentIndex),
+  poolOnFeedPage: (currentIndex: number): Promise<string> => BtPlayerCore.poolOnFeedPage(currentIndex),
+  poolSetPinned: (videoId: string, pinned: boolean): Promise<void> => BtPlayerCore.poolSetPinned(videoId, pinned),
+  poolConfigure: (dataMode: string, targetSize: number): Promise<void> =>
+    BtPlayerCore.poolConfigure(dataMode, targetSize),
+  poolSaveNow: (item: unknown): Promise<string> => BtPlayerCore.poolSaveNow(JSON.stringify(item)),
+  poolKickRefill: (): Promise<void> => BtPlayerCore.poolKickRefill(),
+  poolNote: (json: string): Promise<void> => BtPlayerCore.poolNote(json),
+  poolRemove: (videoId: string): Promise<boolean> => BtPlayerCore.poolRemove(videoId),
+  identifyCaptureMic: (seconds: number): Promise<string> => BtPlayerCore.identifyCaptureMic(seconds),
+  osdbHash: (uri: string): Promise<string> => BtPlayerCore.osdbHash(uri),
+  translatePrepare: (source: string, target: string): Promise<string> => BtPlayerCore.translatePrepare(source, target),
+  translateText: (text: string, source: string, target: string): Promise<string> =>
+    BtPlayerCore.translateText(text, source, target),
+  translateDetect: (text: string): Promise<string> => BtPlayerCore.translateDetect(text),
+  liveTranslateStart: (source: string): Promise<string> => BtPlayerCore.liveTranslateStart(source),
+  liveTranslateStop: (): Promise<void> => BtPlayerCore.liveTranslateStop(),
+  setPiPContext: (active: boolean, w: number, h: number): Promise<void> =>
+    BtPlayerCore.setPiPContext(active, w, h),
+  enterPip: (): Promise<string> => BtPlayerCore.enterPip(),
   // — Music playback telemetry + daily auto-favorites —
   telemetryJson: (): Promise<string> => BtPlayerCore.telemetryJson(),
   trackRecord: (trackId: string, positionMs: number, durationMs: number): Promise<void> =>
@@ -172,6 +197,11 @@ export const btPlayer = {
     emitter.addListener('onVisualizerError', cb),
   onOutputDeviceChanged: (cb: (e: { name: string; isBuiltinSpeaker: boolean; isBluetooth: boolean; connected: boolean }) => void): EventSubscription =>
     emitter.addListener('onOutputDeviceChanged', cb),
+  onPoolNeedsRefill: (cb: () => void): EventSubscription => emitter.addListener('onPoolNeedsRefill', cb),
+  onPipAction: (cb: (e: { action: 'rewind' | 'toggle' | 'next' }) => void): EventSubscription =>
+    emitter.addListener('onPipAction', cb),
+  onLiveCaption: (cb: (e: { type: 'caption' | 'unavailable' | 'error'; original?: string; translated?: string; message?: string }) => void): EventSubscription =>
+    emitter.addListener('onLiveCaption', cb),
   onShareText: (cb: (e: { text: string }) => void): EventSubscription =>
     emitter.addListener('onShareText', cb),
 };

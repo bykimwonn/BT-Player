@@ -11,15 +11,17 @@ HyperOS): music playback on a native audio engine, wrapped in a
 ```
 JS (Expo Router, zustand, Skia)
  ├─ src/app            routes: home / stage / settings / vault / dsp
- ├─ src/screens        music library and audio share sheet
+ ├─ src/screens        music library, vertical Feed and audio share sheet
  ├─ src/visualizer     single-surface Skia Stage (60 fps)
- ├─ src/stores         settings · player · library · vault · fft
+ ├─ src/stores         settings · player · library · feed · vault · fft
  └─ src/native         typed bridge → bt-player-core
         ↓
 Kotlin (modules/bt-player-core)
  ├─ BTPlaybackService     Media3 MediaSessionService, persistent audio FGS
  ├─ DspEngine             BassBoost → Virtualizer → LoudnessEnhancer → DynamicsProcessing
  │                          (10-band post-EQ, MBC stage, limiter −1.0 dB / 1 ms / 60 ms)
+ ├─ RollingPool           WorkManager-backed offline video feed and vault
+ ├─ PiPHelper             picture-in-picture actions for Feed reels
  ├─ VisualizerBridge      android.media.audiofx.Visualizer → 64 log bins, 0–255
  ├─ BluetoothProfileMonitor  named output detection + selected-device auto-play
  ├─ AntiKillEngine        battery / notifications / MIUI-HyperOS autostart status + Fix Now
@@ -35,16 +37,14 @@ packages were removed to reduce the installed app and JavaScript bundle size.
 
 ## Audio pipeline
 
-BT Player is an audio player. The former Video and Feed workspaces, Theater route,
-video surface/engine, picture-in-picture controls, rolling offline-video pool,
-video subscriptions and related native dependencies have been removed. Native
-Media3 playback explicitly disables video tracks; audio playback, local music,
-YouTube Music playlist import, lyrics, DSP, caching and the biometric audio Vault
-remain supported. The unused on-device translation/download engine and microphone
-song-identification pipeline have also been removed, including their native ML
-models and settings. During upgrade from an older build, the
-app cancels the former pool's scheduled jobs and removes its app-owned offline
-video files/database without touching the audio Vault.
+BT Player retains separate **Music** and **Feed** workspaces. The full-screen
+Video Theater route and local Video workspace/player were removed; the vertical
+Feed remains, including online reels, its WorkManager-backed offline pool,
+optional picture-in-picture, song identification and live captions. Feed playback
+uses Expo Video, while the native Media3 service stays audio-only for music and
+Ghost Mode. YouTube Music playlist import, lyrics, DSP, caching and the biometric
+audio Vault also remain supported. Feed pool data and its scheduled refill jobs
+are preserved across app launches and upgrades.
 
 - **Music** → `BTPlaybackService` (Media3 ExoPlayer in a `mediaPlayback`
   foreground service, `stopWithTask=false`); DSP attaches to its audio session.

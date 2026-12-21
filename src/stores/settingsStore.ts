@@ -48,6 +48,14 @@ export type SettingsState = {
   favorites: Record<string, true>;
   streamResolverUrl: string; // HTTPS audio-stream resolver for online music playlist matches
   youtubeConnected: boolean;
+  // Feed and its offline rolling pool remain available independently of Theater.
+  poolDataMode: 'WIFI_AGGRESSIVE' | 'SMART_MOBILE' | 'WIFI_ONLY';
+  poolTargetSize: number;
+  customFeedTopics: string[];
+  feedTopic: string;
+  translateEnabled: boolean;
+  subtitleTargetLang: string;
+  auddToken: string;
 
   // dsp / eq
   activePreset: EQPresetId;
@@ -145,6 +153,13 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       favorites: {},
       streamResolverUrl: '',
       youtubeConnected: false,
+      poolDataMode: 'WIFI_AGGRESSIVE',
+      poolTargetSize: 3000,
+      customFeedTopics: [],
+      feedTopic: 'For You',
+      translateEnabled: false,
+      subtitleTargetLang: 'en',
+      auddToken: '',
 
       activePreset: 'balanced',
       customEq: [...DEFAULT_EQ.custom],
@@ -196,9 +211,14 @@ export const useSettings = create<SettingsState & SettingsActions>()(
       storage: createJSONStorage(() => mmkvStorage),
       version: 1,
       migrate: (persisted, version) => {
-        const state = { ...(persisted as SettingsState & { auddToken?: string; subtitleTargetLang?: string }) };
-        delete state.auddToken;
-        delete state.subtitleTargetLang;
+        const state = { ...(persisted as Partial<SettingsState>) };
+        state.auddToken ??= '';
+        state.subtitleTargetLang ??= 'en';
+        state.translateEnabled ??= false;
+        state.feedTopic ??= 'For You';
+        state.customFeedTopics ??= [];
+        state.poolDataMode ??= 'WIFI_AGGRESSIVE';
+        state.poolTargetSize ??= 3000;
         // The former app default forced the vendor-specific signature curve.
         // Upgrade that old default to neutral-with-bass; future manual choices stay intact.
         if (version === 0 && state.activePreset === 'musungo') {

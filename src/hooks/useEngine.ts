@@ -6,10 +6,26 @@ import { useSettings } from '../stores/settingsStore';
 import { regenerateAutoFavorites } from '../stores/playlistStore';
 import { applyOutputProfile, getCurrentOutputKind, kindFromEvent } from '../services/outputProfiles';
 import { useLibrary } from '../stores/libraryStore';
+import { useVideo } from '../stores/videoStore';
 import { effectiveEqGains, effectiveVolumePercent, resetTrackAudioAnalysis, sampleAdaptiveEq, sampleTrackGain } from '../services/audioEnhancement';
 import { monitorHearingExposure } from '../services/hearingProtection';
 
 let engineStarted = false;
+let pipOwner: 'feed' | null = null;
+
+/** Feed PiP ownership and Ghost Mode controls; Theater itself is removed. */
+export function setPipOwner(owner: 'feed' | null): void {
+  pipOwner = owner;
+}
+
+export function getPipOwner(): 'feed' | null {
+  return pipOwner;
+}
+
+export function enterGhostMode(uri: string, title: string, artist: string, positionMs: number): void {
+  useVideo.getState().enterGhost(positionMs, uri);
+  playAudioQueue([{ id: `ghost:${uri}`, uri, title, artist, durationMs: 0 }], 0, positionMs);
+}
 
 /**
  * Boots the native engine bridge exactly once: subscribes to playback state,

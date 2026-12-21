@@ -11,6 +11,7 @@ const {
   withAndroidManifest,
   withAndroidStyles,
   withDangerousMod,
+  withMainActivity,
   AndroidConfig,
 } = require('@expo/config-plugins');
 
@@ -152,11 +153,50 @@ function withSplashLook(config, projectRoot) {
 }
 
 module.exports = function withBTPlayerAndroid(config, projectRoot) {
+  config = withPipLeaveHint(config);
   config = withSplashLook(config, projectRoot ?? process.cwd());
   return withAndroidManifest(config, (mod) => {
     applyMaxSdkPermissions(mod.modResults);
     declarePlaybackService(mod.modResults);
     addShareIntentFilter(mod.modResults);
+    enablePictureInPicture(mod.modResults);
+    declarePipActionReceiver(mod.modResults);
     return mod;
   });
 };
+
+/** Enables PiP used by the vertical Feed reels; Theater remains removed. */
+function enablePictureInPicture(manifest) {
+  const activity = AndroidConfig.Manifest.getMainActivityOrThrow(manifest);
+  activity.$['android:supportsPictureInPicture'] = 'true';
+  activity.$['android:configChanges'] = [
+    ...new Set((activity.$['android:configChanges'] ?? '').split('|').filter(Boolean).concat('screenSize', 'smallestScreenSize', 'screenLayout', 'orientation')),
+  ].join('|');
+}
+
+function declarePipActionReceiver(manifest) {
+  const application = manifest.application?.[0];
+  if (!application) return;
+  application.receiver = application.receiver ?? [];
+  if (application.receiver.some((r) => r.$?.['android:name'] === 'com.btplayer.core.PiPActionReceiver')) return;
+  application.receiver.push({
+    $: { 'android:name': 'com.btplayer.core.PiPActionReceiver', 'android:exported': 'false' },
+  });
+}
+
+function withPipLeaveHint(config) {
+  return withMainActivity(config, (mod) => {
+    let src = mod.modResults.contents;
+    if (src.includes('onUserLeaveHint')) return mod;
+    const importLine = 'import com.btplayer.core.PiPHelper\n';
+    if (!src.includes(importLine)) {
+      const firstImport = src.match(/^import .+\n/m);
+      if (!firstImport) return mod;
+      src = src.replace(firstImport[0], firstImport[0] + importLine);
+    }
+    if (!/\n}\s*$/.test(src)) return mod;
+    src = src.replace(/\n}\s*$/, '\n\n  override fun onUserLeaveHint() {\n    super.onUserLeaveHint()\n    PiPHelper.maybeEnter(this)\n  }\n}\n');
+    mod.modResults.contents = src;
+    return mod;
+  });
+}

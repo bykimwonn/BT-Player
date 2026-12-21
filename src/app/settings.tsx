@@ -278,6 +278,39 @@ export default function SettingsScreen() {
             autoCorrect={false}
             keyboardType="url"
           />
+          <Row label="Feed data mode" hint="Controls downloads for offline Feed playback">
+            <View style={styles.segment}>
+              {([
+                ['WIFI_AGGRESSIVE', 'WI-FI'],
+                ['SMART_MOBILE', 'SMART'],
+                ['WIFI_ONLY', 'WI-FI ONLY'],
+              ] as const).map(([mode, label]) => (
+                <Pressable
+                  key={mode}
+                  style={[styles.segmentItem, s.poolDataMode === mode && styles.segmentItemOn]}
+                  onPress={() => {
+                    s.set('poolDataMode', mode);
+                    void btPlayer.poolConfigure(mode, s.poolTargetSize);
+                  }}
+                >
+                  <Text style={[styles.segmentText, s.poolDataMode === mode && styles.segmentTextOn]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </Row>
+          <Row label="Offline Feed pool size" hint="Maximum number of videos kept for offline playback">
+            <Stepper
+              value={s.poolTargetSize}
+              onChange={(value) => {
+                s.set('poolTargetSize', value);
+                void btPlayer.poolConfigure(s.poolDataMode, value);
+              }}
+              suffix=" vids"
+              step={500}
+              min={500}
+              max={3000}
+            />
+          </Row>
         </Section>
 
         {/* 6 — Stage, Vault & About */}
